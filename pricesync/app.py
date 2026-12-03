@@ -234,6 +234,7 @@ def create_app():
         body = {"aliases": al, "default_category": (j.get("default_category") or "").strip()}
         if j.get("cost_includes_vat") in ("yes", "no"):  # anything else = follow Settings
             body["cost_includes_vat"] = j["cost_includes_vat"] == "yes"
+        body["category_from_sheet"] = bool(j.get("category_from_sheet") in (True, "yes"))
         con = store.connect()
         con.execute("INSERT OR REPLACE INTO mappings VALUES(?,?)", (name, json.dumps(body)))
         con.commit()

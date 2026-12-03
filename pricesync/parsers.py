@@ -99,6 +99,8 @@ def parse_excel(path: str, mapping: dict) -> list[dict]:
             for i, f in cols.items():
                 if i < len(row) and f not in data:
                     data[f] = row[i]
+            if mapping.get("category_from_sheet"):  # the Excel tab name IS the category
+                data["category"] = " ".join(str(ws.title).split())
             it = _make_item(data, mapping.get("default_category", ""), ws.title)
             if it:
                 items.append(it)

@@ -103,6 +103,9 @@ function buildMap(isNew){
   const f=['model','description','cost','srp','category'];
   $('mapbox').innerHTML=`<div class="row"><div class="field"><label>Supplier name</label><input type="text" id="mp_name" value="${esc(n)}"></div>
     <div class="field"><label>Default category</label><input type="text" id="mp_cat" value="${esc(m.default_category||'')}"></div>
+    <div class="field"><label>Category comes from</label><select id="mp_catsrc">
+      <option value="no"${m.category_from_sheet?'':' selected'}>Category column / default category</option>
+      <option value="yes"${m.category_from_sheet?' selected':''}>Excel tab (sheet) names</option></select></div>
     <div class="field"><label>Is the cost in the file ALREADY including the 12% VAT?</label><select id="mp_vat">
       <option value="">Follow Settings</option><option value="yes"${m.cost_includes_vat===true?' selected':''}>Yes, already includes VAT (nothing more to add)</option>
       <option value="no"${m.cost_includes_vat===false?' selected':''}>No, VAT is added on top at invoice (e.g. Dealer Price)</option></select></div></div>`+
@@ -110,7 +113,7 @@ function buildMap(isNew){
     '<button class="btn ghost" id="mapsave">Save mapping</button> <span class="tiny">'+(isNew?'Type the new supplier name, check the header names, then save.':'Change the name and save to copy this as a new supplier.')+' Vizmin columns are always ignored.</span>';
   if(isNew){$('mapbox').style.display='block';$('mp_name').focus();}
   $('mapsave').onclick=async()=>{const al={};f.forEach(k=>al[k]=$('mp_'+k).value);
-    const j=await api('/api/sync/mapping',{name:$('mp_name').value,default_category:$('mp_cat').value,cost_includes_vat:$('mp_vat').value,aliases:al});
+    const j=await api('/api/sync/mapping',{name:$('mp_name').value,default_category:$('mp_cat').value,cost_includes_vat:$('mp_vat').value,category_from_sheet:$('mp_catsrc').value,aliases:al});
     j.ok?(say('Mapping saved.',1),window._sel=$('mp_name').value.trim().slice(0,60),load()):say(j.error,0);};
 }
 $('supplier').onchange=()=>S&&buildMap();
@@ -128,17 +131,18 @@ $('allon').onclick=async()=>{await api('/api/sync/include',{all:true});load();};
 $('alloff').onclick=async()=>{await api('/api/sync/include',{all:false});load();};
 $('savebtn').onclick=async()=>{const j=await api('/api/sync/settings',{push_url:$('push_url').value,import_key:$('import_key').value});
   $('import_key').value='';j.ok?(say('Website settings saved.',1),load()):say(j.error,0);};
+function catList(j){return j.new_categories&&j.new_categories.length?' New categories to be created: '+j.new_categories.join(', ')+'.':'';}
 function newList(j){return j.new_models&&j.new_models.length?' New names: '+j.new_models.slice(0,12).join('; ')+(j.new_models.length>12?' ... and '+(j.new_models.length-12)+' more.':''):'';}
 $('checkbtn').onclick=async()=>{
   $('checkbtn').disabled=true;const j=await api('/api/sync/check',{});$('checkbtn').disabled=false;
   j.ok?say(`CHECK ONLY, nothing was changed. Would update ${j.updated} price(s), ${j.unchanged} already the same, `+
-          `${j.inserted} would be ADDED as new products (stock 0), ${j.skipped} skipped.`+newList(j),1):say(j.error,0);};
+          `${j.inserted} would be ADDED as new products (stock 0), ${j.skipped} skipped.`+newList(j)+catList(j),1):say(j.error,0);};
 async function doPush(force){
   const n=S.rows.filter(r=>r.include).length;
   if(!force&&!confirm(`Push ${n} item(s) to the LIVE website? Price and cost of matching products will be overwritten; new models are added with stock 0.`))return;
   $('pushbtn').disabled=true;const j=await api('/api/sync/push',{force});$('pushbtn').disabled=false;
   if(j.needs_confirm){if(confirm(j.error+'\\nPush anyway?'))return doPush(true);return;}
-  j.ok?say(`Done. Updated ${j.updated}, unchanged ${j.unchanged}, new ${j.inserted}, skipped ${j.skipped}.`+newList(j)+
+  j.ok?say(`Done. Updated ${j.updated}, unchanged ${j.unchanged}, new ${j.inserted}, skipped ${j.skipped}.`+newList(j)+catList(j)+
           (j.backups&&j.backups.length?' Backup: '+j.backups[0]+'.':'')+(j.errors.length?' Notes: '+j.errors.slice(0,3).join(' | '):''),1):say(j.error,0);}
 $('pushbtn').onclick=()=>doPush(false);
 document.addEventListener('keydown',e=>{if(e.ctrlKey&&e.shiftKey&&e.altKey&&e.code==='KeyS'){e.preventDefault();flip('admin');}});

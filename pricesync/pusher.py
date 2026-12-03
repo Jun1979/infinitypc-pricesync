@@ -29,7 +29,7 @@ def push(rows, url: str, key: str, timeout: int = 60, dry_run: bool = False) -> 
         raise ValueError("Import key is not set (Website settings)")
     payload = build_payload(rows)
     total = {"inserted": 0, "updated": 0, "unchanged": 0, "skipped": 0, "errors": [],
-             "new_models": [], "backups": [], "dry_run": dry_run}
+             "new_models": [], "new_categories": [], "backups": [], "dry_run": dry_run}
     for i in range(0, len(payload), BATCH):
         r = requests.post(_url(url, dry_run), json=payload[i:i + BATCH],
                           headers={"X-Import-Key": key}, timeout=timeout)
@@ -48,6 +48,9 @@ def push(rows, url: str, key: str, timeout: int = 60, dry_run: bool = False) -> 
             total[k] += int(j.get(k, 0))
         total["errors"] += j.get("errors", [])
         total["new_models"] += j.get("new_models", [])
+        for c in j.get("new_categories", []):
+            if c not in total["new_categories"]:
+                total["new_categories"].append(c)
         if j.get("backup"):
             total["backups"].append(j["backup"])
     return total

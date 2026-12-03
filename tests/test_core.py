@@ -223,3 +223,18 @@ def test_new_supplier_can_be_added_and_page_has_button(client):
     assert r.get_json()["ok"]
     st = client.get("/api/sync/state").get_json()
     assert st["mappings"]["Hikvision"]["cost_includes_vat"] is False
+
+
+def test_excel_tab_names_become_categories(tmp_path):
+    import openpyxl
+    from pricesync import parsers, store
+    wb = openpyxl.Workbook(); a = wb.active; a.title = "Update"; a.append(["notes only", "x"])
+    for title, rows in (("IP Cam ", [["M1", 100]]), ("NVR", [["M2", 200]]), ("PAGING SYSTEM", [["M3", 300]])):
+        ws = wb.create_sheet(title); ws.append([None, "Category", "Model Name", "DP"])
+        for m, c in rows: ws.append([None, "ignored", m, c])
+    p = tmp_path / "h.xlsx"; wb.save(p)
+    m = store.SEED_MAPPINGS["Hikvision"]
+    got = {i["model"]: i["category"] for i in parsers.parse_excel(str(p), m)}
+    assert got == {"M1": "IP Cam", "M2": "NVR", "M3": "PAGING SYSTEM"}
+    m2 = dict(m, category_from_sheet=False, default_category="CCTV")
+    assert {i["category"] for i in parsers.parse_excel(str(p), m2)} == {"CCTV"}

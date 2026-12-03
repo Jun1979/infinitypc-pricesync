@@ -18,6 +18,9 @@ SEED_MAPPINGS = {
               "cost": ["dealer price", "dealer", "dp"], "srp": ["srp"]}, "default_category": "Networking"},
     "Kingston (price tiers)": {"aliases": {"model": ["model"], "description": [],
               "cost": ["1 units"], "srp": []}, "default_category": "Components"},
+    "Hikvision": {"aliases": {"model": ["model name", "model", "product model"], "description": ["description"],
+              "cost": ["dp", "dealer price", "dealer"], "srp": ["srp"]}, "default_category": "",
+              "cost_includes_vat": False, "category_from_sheet": True},
     "Ramsta / HKC / Skihotar": {"aliases": {"model": ["model", "item code"], "description": ["description"],
               "cost": ["dealer price", "dealer", "dp"], "srp": ["srp"]}, "default_category": "Monitors"},
 }
