@@ -22,9 +22,9 @@ SKU, then name) get new price and cost only; unknown models are added with stock
 ## Not supported yet
 Grid/matrix pricelists (e.g. IIDC CPU+Motherboard bundles) and scanned image PDFs.
 
-## Run
-```
-pip install -r requirements.txt
-python run.py
-python -m pytest
-```
+## Run (Windows)
+Double-click **start.bat**. First run creates a private `.venv`, installs the
+packages, and opens the app; later runs start immediately. Packages are only
+reinstalled when `requirements.txt` changes. Other Python apps are never touched.
+
+Developers: `pip install -r requirements-dev.txt` then `python -m pytest`.
