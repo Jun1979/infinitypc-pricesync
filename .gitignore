@@ -1,0 +1,9 @@
+# Local state and secrets never go to git
+data/
+*.db
+settings.json
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+uploads/
