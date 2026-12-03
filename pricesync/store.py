@@ -36,14 +36,15 @@ def connect() -> sqlite3.Connection:
         CREATE TABLE IF NOT EXISTS staging(
             id INTEGER PRIMARY KEY AUTOINCREMENT, batch TEXT, supplier TEXT,
             model TEXT, description TEXT, category TEXT, cost REAL, srp REAL,
-            price REAL, include INTEGER DEFAULT 1, specs TEXT DEFAULT '{}', tags TEXT DEFAULT '[]', image TEXT DEFAULT '');
+            price REAL, include INTEGER DEFAULT 1, specs TEXT DEFAULT '{}', tags TEXT DEFAULT '[]', image TEXT DEFAULT '',
+            brand TEXT DEFAULT '');
         CREATE TABLE IF NOT EXISTS audit(
             id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT DEFAULT (datetime('now','localtime')),
             action TEXT, detail TEXT);
         """
     )
     cols = {r["name"] for r in con.execute("PRAGMA table_info(staging)")}   # upgrade older databases
-    for c, d in (("specs", "'{}'"), ("tags", "'[]'"), ("image", "''")):
+    for c, d in (("specs", "'{}'"), ("tags", "'[]'"), ("image", "''"), ("brand", "''")):
         if c not in cols:
             con.execute(f"ALTER TABLE staging ADD COLUMN {c} TEXT DEFAULT {d}")
     for n, b in SEED_MAPPINGS.items():  # adds only names that do not exist yet; never overwrites edits
@@ -61,7 +62,7 @@ def load_settings() -> dict:
     f = DATA_DIR / "settings.json"
     base = {"push_url": "https://aeoph.com/fb/admin-inventory.php?ipc_import=1", "import_key": "",
             "markup_mode": "margin", "markup_amount": 25.0, "rounding": 5,
-            "new_availability": "order_basis"}
+            "new_availability": "order_basis", "auto_name": True}
     if f.exists():
         base.update(json.loads(f.read_text("utf-8")))
     return base

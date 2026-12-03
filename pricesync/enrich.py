@@ -72,3 +72,18 @@ def make_tags(model: str, description: str, category: str, brand: str = "", limi
     for m in re.finditer(r"(?<![A-Za-z0-9])(\d{1,2}\s?(?:MP|K|ch|CH|Ch|TB|GB|W|V))(?![A-Za-z0-9])", text):
         add(m.group(1).replace(" ", ""))
     return out[:limit]
+
+
+def make_name(model: str, description: str, brand: str = "", max_desc: int = 60, limit: int = 120) -> str:
+    """Store display name: '<Brand> <Model> - <short description>'. The model stays the SKU, so later
+    price updates still match the product even though its name is friendlier than the supplier model."""
+    model = " ".join(str(model or "").split())
+    first = re.split(r"[;,\n]", str(description or "").strip(), maxsplit=1)[0]
+    desc = " ".join(first.split())
+    if len(desc) > max_desc:
+        desc = desc[:max_desc].rsplit(" ", 1)[0].rstrip(" -,;/")
+    if desc.lower() in model.lower():
+        desc = ""
+    head = model if (not brand or brand.lower() in model.lower()) else f"{brand} {model}"
+    name = f"{head} - {desc}" if desc else head
+    return name[:limit].rstrip()

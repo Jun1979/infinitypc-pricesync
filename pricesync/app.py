@@ -68,7 +68,11 @@ def create_app():
 
     def rows(con, only_included=False):
         q = "SELECT * FROM staging" + (" WHERE include=1" if only_included else "") + " ORDER BY id"
-        return [dict(r) for r in con.execute(q)]
+        out = [dict(r) for r in con.execute(q)]
+        auto = store.load_settings().get("auto_name", True)
+        for r in out:   # friendly store name for NEW products; the model stays the SKU used for matching
+            r["store_name"] = enrich.make_name(r["model"], r["description"], r.get("brand") or "") if auto else ""
+        return out
 
     @app.get("/sync")
     def sync_page():
@@ -129,11 +133,11 @@ def create_app():
                                   mapping.get("cost_includes_vat"))
             tags = enrich.make_tags(it["model"], it["description"], it["category"], brand)
             con.execute(
-                "INSERT INTO staging(batch,supplier,model,description,category,cost,srp,price,specs,tags,image)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO staging(batch,supplier,model,description,category,cost,srp,price,specs,tags,image,brand)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                 (batch, supplier, it["model"], it["description"], it["category"], it["cost"], it["srp"], price,
                  json.dumps(it.get("specs") or {}, ensure_ascii=False), json.dumps(tags, ensure_ascii=False),
-                 it.get("image", "")))
+                 it.get("image", ""), brand))
         con.commit()
         store.audit(con, "parse", f"{supplier}: {len(items)} items from {os.path.basename(f.filename)}")
         return jsonify(ok=True, count=len(items))
@@ -234,6 +238,8 @@ def create_app():
             s["push_url"] = j["push_url"].strip()
         if j.get("import_key"):  # blank = keep the existing key
             s["import_key"] = j["import_key"].strip()
+        if "auto_name" in j:
+            s["auto_name"] = bool(j["auto_name"] in (True, "yes", "1", 1))
         if j.get("new_availability") in ("order_basis", "in_stock", ""):
             s["new_availability"] = j["new_availability"]
         store.save_settings(s)

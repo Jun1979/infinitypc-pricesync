@@ -51,6 +51,9 @@ SYNC_HTML = """
         <option value="order_basis">Order Basis (shown in the shop at 0 stock)</option>
         <option value="in_stock">In Stock</option>
         <option value="">Auto (hidden until you add stock)</option></select></div>
+      <div class="field"><label for="auto_name">Name of new products</label><select id="auto_name">
+        <option value="yes">Brand + Model + short description</option>
+        <option value="no">Model only</option></select></div>
     </div>
     <button class="btn ghost" id="savebtn">Save</button> <span class="tiny" id="keystate"></span>
   </div>
@@ -94,7 +97,7 @@ async function load(){
   $('preset').innerHTML='<option value="">Choose a rate...</option>'+S.presets.map(
     p=>`<option value="${p[1]}">${esc(p[0])} - ${p[1]}%</option>`).join('');
   $('mode').value=S.settings.markup_mode;$('amount').value=S.settings.markup_amount;
-  $('rounding').value=S.settings.rounding;$('push_url').value=S.settings.push_url;$('new_avail').value=S.settings.new_availability??'order_basis';
+  $('rounding').value=S.settings.rounding;$('push_url').value=S.settings.push_url;$('new_avail').value=S.settings.new_availability??'order_basis';$('auto_name').value=S.settings.auto_name===false?'no':'yes';
   $('keystate').textContent=S.settings.import_key_set?'Key saved.':'Key NOT set yet.';
   const lab={above_srp:'above SRP',below_cost:'below cost',zero_price:'zero'};
   $('count').textContent=S.rows.length?`(${S.rows.filter(r=>r.include).length} of ${S.rows.length} ticked)`:'';
@@ -103,7 +106,7 @@ async function load(){
   const rowsView=sortedRows();
   $('grid').innerHTML='<tr><th></th>'+cols.map(c=>`<th class="${c[2]||''}" data-sort="${c[0]}" style="cursor:pointer" title="Click to sort">${c[1]}${arrow(c[0])}</th>`).join('')+'<th>Auto-fill</th><th>Flags</th></tr>'+
   (S.rows.length?rowsView.map(r=>`<tr style="${r.include?'':'opacity:.45'}"><td><input type="checkbox" ${r.include?'checked':''} data-inc="${r.id}"></td>
-    <td>${r.image?`<img src="/api/sync/img/${esc(r.image)}" style="width:44px;height:44px;object-fit:contain;display:block;margin-bottom:3px">`:''}${esc(r.model)}</td><td>${esc(r.description)}</td><td>${esc(r.category)}</td>
+    <td>${r.image?`<img src="/api/sync/img/${esc(r.image)}" style="width:44px;height:44px;object-fit:contain;display:block;margin-bottom:3px">`:''}${esc(r.model)}${r.store_name?`<div class="tiny" style="color:#0F766E">${esc(r.store_name)}</div>`:''}</td><td>${esc(r.description)}</td><td>${esc(r.category)}</td>
     <td class="n">${r.cost.toFixed(2)}</td><td class="n">${r.srp==null?'':r.srp.toFixed(2)}</td>
     <td class="n"><input type="number" step="0.01" style="width:96px" value="${r.price}" data-price="${r.id}"></td>
     <td class="tiny">${r.image?'🖼 ':''}${r.spec_count?r.spec_count+' specs · ':''}${r.tag_list.length} tags</td>
@@ -148,7 +151,7 @@ $('markupbtn').onclick=async()=>{const j=await api('/api/sync/markup',{mode:$('m
   j.ok?(say('Margin applied.',1),load()):say(j.error,0);};
 $('allon').onclick=async()=>{await api('/api/sync/include',{all:true});load();};
 $('alloff').onclick=async()=>{await api('/api/sync/include',{all:false});load();};
-$('savebtn').onclick=async()=>{const j=await api('/api/sync/settings',{push_url:$('push_url').value,import_key:$('import_key').value,new_availability:$('new_avail').value});
+$('savebtn').onclick=async()=>{const j=await api('/api/sync/settings',{push_url:$('push_url').value,import_key:$('import_key').value,new_availability:$('new_avail').value,auto_name:$('auto_name').value});
   $('import_key').value='';j.ok?(say('Website settings saved.',1),load()):say(j.error,0);};
 function catList(j){return j.new_categories&&j.new_categories.length?' New categories to be created: '+j.new_categories.join(', ')+'.':'';}
 function newList(j){return j.new_models&&j.new_models.length?' New names: '+j.new_models.slice(0,12).join('; ')+(j.new_models.length>12?' ... and '+(j.new_models.length-12)+' more.':''):'';}

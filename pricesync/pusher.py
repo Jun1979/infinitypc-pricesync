@@ -27,7 +27,7 @@ def _json(v, default):
 
 def build_payload(rows, availability: str = "") -> list[dict]:
     return [
-        {"model": r["model"], "category": r["category"] or "Uncategorized",
+        {"model": r["model"], "name": r.get("store_name") or "", "category": r["category"] or "Uncategorized",
          "description": clean_description(r.get("description")),
          "specs": _json(r.get("specs"), {}), "tags": _json(r.get("tags"), []),
          "availability": availability,

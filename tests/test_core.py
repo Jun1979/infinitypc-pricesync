@@ -307,3 +307,12 @@ def test_push_payload_has_extras_and_uploads_pictures(tmp_path, monkeypatch):
     calls.clear()
     res = pusher.push(rows, "https://x.test/a.php?ipc_import=1", "K", dry_run=True, img_dir=tmp_path)
     assert res["images_possible"] == 1 and len(calls) == 1                      # dry run uploads nothing
+
+
+def test_auto_name():
+    from pricesync import enrich
+    assert enrich.make_name("DS-7604NXI-K1 (B)", "4ch AcuSense 4K NVR", "Hikvision") == \
+        "Hikvision DS-7604NXI-K1 (B) - 4ch AcuSense 4K NVR"
+    assert enrich.make_name("KVR16N11/8", "", "Kingston") == "Kingston KVR16N11/8"
+    assert enrich.make_name("Hikvision HDD", "Hikvision HDD", "Hikvision") == "Hikvision HDD"
+    assert len(enrich.make_name("M", "word " * 80, "B")) <= 120
