@@ -3,19 +3,25 @@ setlocal
 cd /d "%~dp0"
 title Infinity PC PriceSync
 
-rem ---- 1. find Python (py launcher first, then python) ----
+rem ---- 1. find a Python that really works (a stale py launcher or PATH entry is skipped) ----
 set "PY="
-where py >nul 2>nul && set "PY=py -3"
-if not defined PY (where python >nul 2>nul && set "PY=python")
+for %%C in ("py -3.12" "py -3.13" "py -3.11" "py -3" "python" "%LOCALAPPDATA%\Programs\Python\Python312\python.exe" "%LOCALAPPDATA%\Programs\Python\Python313\python.exe" "%LOCALAPPDATA%\Programs\Python\Python311\python.exe") do (
+  if not defined PY (
+    %%~C -c "import venv,sys;sys.exit(0 if sys.version_info>=(3,10) else 1)" >nul 2>nul && set "PY=%%~C"
+  )
+)
 if not defined PY (
-  echo Python 3 is not installed. Install it from python.org ^(tick "Add python.exe to PATH"^), then run this again.
+  echo No working Python 3.10+ was found.
+  echo Install Python from python.org ^(tick "Add python.exe to PATH"^), then run this again.
   pause
   exit /b 1
 )
+echo Using Python: %PY%
 
 rem ---- 2. private virtual environment, so other apps (streamlit etc.) are never touched ----
 if not exist ".venv\Scripts\python.exe" (
   echo Creating private environment ^(first run only^)...
+  if exist ".venv" rmdir /s /q ".venv"
   %PY% -m venv .venv
   if errorlevel 1 ( echo Could not create the environment. & pause & exit /b 1 )
 )
