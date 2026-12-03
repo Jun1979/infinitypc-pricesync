@@ -20,11 +20,12 @@ MAX_UPLOAD = 25 * 1024 * 1024
 _registered = False
 
 
-def compute_price(cost: float, mode: str, amount: float, step: int) -> float:
+def compute_price(cost: float, mode: str, amount: float, step: int, cost_incl=None) -> float:
+    """cost_incl: this supplier's own VAT flag (True/False); None = follow PriceFlow Settings."""
     if mode == "margin":
         cfg = priceflow.load_config()
-        return pricing.apply_margin_vat(cost, amount, step, cfg["vat_rate"],
-                                        bool(cfg["cost_inclusive"]), bool(cfg["price_inclusive"]))
+        ci = bool(cfg["cost_inclusive"]) if cost_incl is None else bool(cost_incl)
+        return pricing.apply_margin_vat(cost, amount, step, cfg["vat_rate"], ci, bool(cfg["price_inclusive"]))
     return pricing.apply_markup(cost, mode, amount, step)
 
 
@@ -116,7 +117,8 @@ def create_app():
         batch = uuid.uuid4().hex[:8]
         con.execute("DELETE FROM staging")
         for it in items:
-            price = compute_price(it["cost"], s["markup_mode"], s["markup_amount"], s["rounding"])
+            price = compute_price(it["cost"], s["markup_mode"], s["markup_amount"], s["rounding"],
+                                  mapping.get("cost_includes_vat"))
             con.execute(
                 "INSERT INTO staging(batch,supplier,model,description,category,cost,srp,price) VALUES(?,?,?,?,?,?,?,?)",
                 (batch, supplier, it["model"], it["description"], it["category"], it["cost"], it["srp"], price))
@@ -132,8 +134,11 @@ def create_app():
         except (KeyError, ValueError, TypeError):
             return jsonify(ok=False, error="Invalid margin values"), 400
         con = store.connect()
+        vat = {m["name"]: json.loads(m["body"]).get("cost_includes_vat")
+               for m in con.execute("SELECT name, body FROM mappings")}
         for r in rows(con):
-            con.execute("UPDATE staging SET price=? WHERE id=?", (compute_price(r["cost"], mode, amount, step), r["id"]))
+            con.execute("UPDATE staging SET price=? WHERE id=?",
+                        (compute_price(r["cost"], mode, amount, step, vat.get(r["supplier"])), r["id"]))
         con.commit()
         s = store.load_settings()
         s.update(markup_mode=mode, markup_amount=amount, rounding=step)
@@ -210,6 +215,8 @@ def create_app():
         if not al["model"] or not al["cost"]:
             return jsonify(ok=False, error="Model and Dealer-price header names are required"), 400
         body = {"aliases": al, "default_category": (j.get("default_category") or "").strip()}
+        if j.get("cost_includes_vat") in ("yes", "no"):  # anything else = follow Settings
+            body["cost_includes_vat"] = j["cost_includes_vat"] == "yes"
         con = store.connect()
         con.execute("INSERT OR REPLACE INTO mappings VALUES(?,?)", (name, json.dumps(body)))
         con.commit()

@@ -129,3 +129,53 @@ def test_push_blocks_http_below_cost_and_include_toggle(client, tmp_path):
     client.post("/api/sync/include", json={"all": False})
     assert client.post("/api/sync/push", json={}).status_code == 400  # nothing ticked
     assert client.post("/api/sync/settings", json={"push_url": "http://x"}).status_code == 400
+
+
+def _grid_pdf(tmp_path):
+    reportlab = pytest.importorskip("reportlab")
+    from reportlab.pdfgen import canvas
+    p = str(tmp_path / "grid.pdf"); c = canvas.Canvas(p)
+    c.drawString(40, 800, "MODEL"); c.drawString(140, 800, "Appearance")
+    for x, t in [(250, "20 UNITS"), (320, "5 UNITS"), (390, "1 UNITS")]:
+        c.drawString(x, 790, t)
+    # row A: blank price (must be skipped, and its name must not leak into row B)
+    for i, t in enumerate(["ACME", "RAM 8GB 2666", "BEAST"]): c.drawString(40, 740 - i * 10, t)
+    # row B: three-line name centred on the price line
+    for i, t in enumerate(["ACME", "RAM 16GB 3200", "BEAST"]): c.drawString(40, 690 - i * 10, t)
+    for x, v in [(250, "P3,350.00"), (320, "P3,420.00"), (390, "P3,450.00")]: c.drawString(x, 680, v)
+    # row C: one-line name
+    c.drawString(40, 620, "SSD 256GB")
+    for x, v in [(250, "P2,590.00"), (320, "P2,650.00"), (390, "P2,670.00")]: c.drawString(x, 620, v)
+    c.save(); return p
+
+
+def test_pdf_price_grid_tiers_and_wrapped_names(tmp_path):
+    p = _grid_pdf(tmp_path)
+    m = {"aliases": {"model": ["model"], "cost": ["1 units"]}, "default_category": "Components"}
+    got = [(i["model"], i["cost"]) for i in parsers.parse_pdf(p, m)]
+    assert got == [("ACME RAM 16GB 3200 BEAST", 3450.0), ("SSD 256GB", 2670.0)]
+    m["aliases"]["cost"] = ["5 units"]   # choosing a quantity tier = editing the header alias
+    assert [i["cost"] for i in parsers.parse_pdf(p, m)] == [3420.0, 2650.0]
+
+
+def test_new_seed_added_to_existing_db_without_overwriting_edits(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "DATA_DIR", tmp_path)
+    con = store.connect()
+    con.execute("UPDATE mappings SET body=? WHERE name='Tenda'", (json.dumps({"aliases": {"model": ["x"], "cost": ["y"]}}),))
+    con.execute("DELETE FROM mappings WHERE name LIKE 'Kingston%'"); con.commit(); con.close()
+    con = store.connect()
+    assert con.execute("SELECT COUNT(*) FROM mappings WHERE name LIKE 'Kingston%'").fetchone()[0] == 1
+    assert json.loads(con.execute("SELECT body FROM mappings WHERE name='Tenda'").fetchone()[0])["aliases"]["model"] == ["x"]
+
+
+def test_supplier_vat_flag_overrides_settings(client, tmp_path):
+    # PriceFlow defaults: cost incl, price incl. Supplier marked non-VAT must NOT strip VAT from its cost.
+    client.post("/api/sync/mapping", json={"name": "NonVat Co", "cost_includes_vat": "no",
+                "aliases": {"model": "Model", "cost": "Dealer Price"}})
+    client.post("/api/sync/mapping", json={"name": "Vat Co", "cost_includes_vat": "yes",
+                "aliases": {"model": "Model", "cost": "Dealer Price"}})
+    p = _xlsx(tmp_path, ["Model", "Dealer Price"], [["A1", "1120"]])
+    for sup, want in (("NonVat Co", 1568.0), ("Vat Co", 1400.0), ("Tenda", 1400.0)):
+        client.post("/api/sync/parse", data={"supplier": sup, "file": (open(p, "rb"), "x.xlsx")})
+        client.post("/api/sync/markup", json={"mode": "margin", "amount": 25, "rounding": 0})
+        assert client.get("/api/sync/state").get_json()["rows"][0]["price"] == want, sup

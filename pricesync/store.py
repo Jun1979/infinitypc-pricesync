@@ -16,6 +16,8 @@ SEED_MAPPINGS = {
               "cost": ["dealer price", "dealer", "dp"], "srp": ["srp"]}, "default_category": "Peripherals"},
     "Comfast": {"aliases": {"model": ["model"], "description": ["description"],
               "cost": ["dealer price", "dealer", "dp"], "srp": ["srp"]}, "default_category": "Networking"},
+    "Kingston (price tiers)": {"aliases": {"model": ["model"], "description": [],
+              "cost": ["1 units"], "srp": []}, "default_category": "Components"},
     "Ramsta / HKC / Skihotar": {"aliases": {"model": ["model", "item code"], "description": ["description"],
               "cost": ["dealer price", "dealer", "dp"], "srp": ["srp"]}, "default_category": "Monitors"},
 }
@@ -37,10 +39,9 @@ def connect() -> sqlite3.Connection:
             action TEXT, detail TEXT);
         """
     )
-    if con.execute("SELECT COUNT(*) FROM mappings").fetchone()[0] == 0:
-        for n, b in SEED_MAPPINGS.items():
-            con.execute("INSERT INTO mappings VALUES(?,?)", (n, json.dumps(b)))
-        con.commit()
+    for n, b in SEED_MAPPINGS.items():  # adds only names that do not exist yet; never overwrites edits
+        con.execute("INSERT OR IGNORE INTO mappings VALUES(?,?)", (n, json.dumps(b)))
+    con.commit()
     return con
 
 
@@ -52,7 +53,7 @@ def audit(con, action: str, detail: str = "") -> None:
 def load_settings() -> dict:
     f = DATA_DIR / "settings.json"
     base = {"push_url": "https://aeoph.com/fb/admin-inventory.php?ipc_import=1", "import_key": "",
-            "markup_mode": "percent", "markup_amount": 15.0, "rounding": 5}
+            "markup_mode": "margin", "markup_amount": 25.0, "rounding": 5}
     if f.exists():
         base.update(json.loads(f.read_text("utf-8")))
     return base

@@ -20,6 +20,15 @@ services, Settings. The first time, PriceFlow shows its VAT setup wizard.
 6. **First time with a new supplier:** press **Untick all**, tick one or two rows, push, and check them in the admin page. Then push the rest.
 7. **Push to website.** Matching products (SKU, then name) get new price and cost only; unknown models are added with stock 0. aeoph.com/infinitypc/ shows them after the normal sync.
 
+## PDF layouts
+1. Ordinary pricelist (header words on one line: Model, Dealer Price): columns by position.
+2. Price grid (quantity tiers like 20/15/10/5/1 UNITS, pictures, wrapped names): the price line anchors each row.
+   Pick the tier by editing the supplier's price header in **Edit supplier mapping** (e.g. `1 units` or `5 units`).
+Rows with a blank price are skipped. Scanned image PDFs are not readable.
+
+## VAT on margins
+Each supplier can be marked VAT-registered or non-VAT in its mapping (default: follow Settings).
+
 ## Rules built in
 - Vizmin columns are never read. Cost = Dealer Price.
 - Rows without a model or with cost <= 0 are dropped; duplicate models keep the first.
