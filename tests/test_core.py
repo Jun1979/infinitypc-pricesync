@@ -248,3 +248,62 @@ def test_description_is_cleaned_and_sent():
     p = pusher.build_payload([{"model": "A", "category": "NVR", "cost": 1, "price": 2, "srp": None,
                                "description": "Hello\nworld"}])
     assert p[0]["description"] == "Hello; world"
+
+
+def test_enrich_specs_and_tags():
+    from pricesync import enrich
+    assert enrich.make_spec("Lens (mm) ", 2.8) == ("Lens", "2.8 mm")
+    assert enrich.make_spec("Pixels (MP)", 2.0) == ("Pixels", "2 MP")
+    assert enrich.make_spec("Warranty", "-") is None
+    assert not enrich.is_spec_header("Product Image") and not enrich.is_spec_header("DP")
+    t = enrich.make_tags("DS-7604NXI-K1 (B)", "4ch AcuSense 4K NVR; PoE", "NVR", "Hikvision")
+    assert t[:3] == ["Hikvision", "NVR", "DS-7604NXI-K1"] and "AcuSense" in t and "4K" in t and len(t) <= 10
+
+
+def test_excel_specs_repeated_header_and_picture(tmp_path):
+    import io, openpyxl
+    from openpyxl.drawing.image import Image as XImg
+    from PIL import Image
+    from pricesync import parsers, store
+    wb = openpyxl.Workbook(); ws = wb.active; ws.title = "IP Cam"
+    ws.append([None, "No.", "Model Name", "Product Image", "Description", "Lens (mm)", "DP"])
+    ws.append([None, 1, "DS-A1", None, "cam one", 2.8, 100])
+    ws.append([None, 2, "DS-A1-W", None, "cam one wifi", 4, 120])
+    ws.append([None, "No.", "Model Name", "Product Image", "Description", "Storage", "DP"])   # new section
+    ws.append([None, 3, "DS-B1", None, "box", "1TB", 300])
+    buf = io.BytesIO(); Image.new("RGB", (120, 90), "red").save(buf, "PNG"); buf.seek(0)
+    im = XImg(buf); ws.add_image(im, "D2")
+    p = tmp_path / "x.xlsx"; wb.save(p)
+    items = {i["model"]: i for i in parsers.parse_excel(str(p), store.SEED_MAPPINGS["Hikvision"], tmp_path / "img")}
+    assert items["DS-A1"]["specs"]["Lens"] == "2.8 mm" and items["DS-B1"]["specs"] == {"Storage": "1TB"}
+    assert items["DS-A1"].get("image") and (tmp_path / "img" / items["DS-A1"]["image"]).is_file()
+    assert items["DS-A1-W"].get("image") == items["DS-A1"]["image"]   # variant shares the picture
+    assert not items["DS-B1"].get("image")
+
+
+def test_push_payload_has_extras_and_uploads_pictures(tmp_path, monkeypatch):
+    from pricesync import pusher
+    (tmp_path / "a.jpg").write_bytes(b"\xff\xd8\xff fake")
+    calls = []
+    class R:
+        status_code = 200; text = "{}"
+        def __init__(s, j): s.j = j
+        def json(s): return s.j
+    def fake(url, json=None, headers=None, timeout=0):
+        calls.append((url, json))
+        if "ipc_images" in url:
+            return R({"ok": True, "images_saved": len(json)})
+        return R({"ok": True, "inserted": 1, "updated": 0, "unchanged": 0, "skipped": 0, "described": 1,
+                  "new_models": ["A"], "need_image": ["A", "B"], "errors": []})
+    monkeypatch.setattr(pusher.requests, "post", fake)
+    rows = [{"model": "A", "category": "NVR", "cost": 1, "price": 2, "srp": None, "description": "d",
+             "specs": '{"Lens": "2 mm"}', "tags": '["NVR"]', "image": "a.jpg"},
+            {"model": "B", "category": "NVR", "cost": 1, "price": 2, "srp": None, "description": "",
+             "specs": "{}", "tags": "[]", "image": ""}]
+    res = pusher.push(rows, "https://x.test/a.php?ipc_import=1", "K", availability="order_basis", img_dir=tmp_path)
+    first = calls[0][1][0]
+    assert first["specs"] == {"Lens": "2 mm"} and first["tags"] == ["NVR"] and first["availability"] == "order_basis"
+    assert res["images_saved"] == 1 and calls[1][0].endswith("ipc_images=1")   # only A has a picture
+    calls.clear()
+    res = pusher.push(rows, "https://x.test/a.php?ipc_import=1", "K", dry_run=True, img_dir=tmp_path)
+    assert res["images_possible"] == 1 and len(calls) == 1                      # dry run uploads nothing

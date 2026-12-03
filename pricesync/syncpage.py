@@ -47,6 +47,10 @@ SYNC_HTML = """
     <div class="row">
       <div class="field" style="flex:2"><label for="push_url">Push URL (https)</label><input type="text" id="push_url"></div>
       <div class="field"><label for="import_key">Import key</label><input type="password" id="import_key" placeholder="(unchanged)"></div>
+      <div class="field"><label for="new_avail">New products appear as</label><select id="new_avail">
+        <option value="order_basis">Order Basis (shown in the shop at 0 stock)</option>
+        <option value="in_stock">In Stock</option>
+        <option value="">Auto (hidden until you add stock)</option></select></div>
     </div>
     <button class="btn ghost" id="savebtn">Save</button> <span class="tiny" id="keystate"></span>
   </div>
@@ -90,20 +94,21 @@ async function load(){
   $('preset').innerHTML='<option value="">Choose a rate...</option>'+S.presets.map(
     p=>`<option value="${p[1]}">${esc(p[0])} - ${p[1]}%</option>`).join('');
   $('mode').value=S.settings.markup_mode;$('amount').value=S.settings.markup_amount;
-  $('rounding').value=S.settings.rounding;$('push_url').value=S.settings.push_url;
+  $('rounding').value=S.settings.rounding;$('push_url').value=S.settings.push_url;$('new_avail').value=S.settings.new_availability??'order_basis';
   $('keystate').textContent=S.settings.import_key_set?'Key saved.':'Key NOT set yet.';
   const lab={above_srp:'above SRP',below_cost:'below cost',zero_price:'zero'};
   $('count').textContent=S.rows.length?`(${S.rows.filter(r=>r.include).length} of ${S.rows.length} ticked)`:'';
   const cols=[['model','Model'],['description','Description'],['category','Category'],['cost','Cost','n'],['srp','SRP','n'],['price','Price','n']];
   const arrow=k=>SORT.k===k?(SORT.d>0?' ▲':' ▼'):'';
   const rowsView=sortedRows();
-  $('grid').innerHTML='<tr><th></th>'+cols.map(c=>`<th class="${c[2]||''}" data-sort="${c[0]}" style="cursor:pointer" title="Click to sort">${c[1]}${arrow(c[0])}</th>`).join('')+'<th>Flags</th></tr>'+
+  $('grid').innerHTML='<tr><th></th>'+cols.map(c=>`<th class="${c[2]||''}" data-sort="${c[0]}" style="cursor:pointer" title="Click to sort">${c[1]}${arrow(c[0])}</th>`).join('')+'<th>Auto-fill</th><th>Flags</th></tr>'+
   (S.rows.length?rowsView.map(r=>`<tr style="${r.include?'':'opacity:.45'}"><td><input type="checkbox" ${r.include?'checked':''} data-inc="${r.id}"></td>
-    <td>${esc(r.model)}</td><td>${esc(r.description)}</td><td>${esc(r.category)}</td>
+    <td>${r.image?`<img src="/api/sync/img/${esc(r.image)}" style="width:44px;height:44px;object-fit:contain;display:block;margin-bottom:3px">`:''}${esc(r.model)}</td><td>${esc(r.description)}</td><td>${esc(r.category)}</td>
     <td class="n">${r.cost.toFixed(2)}</td><td class="n">${r.srp==null?'':r.srp.toFixed(2)}</td>
     <td class="n"><input type="number" step="0.01" style="width:96px" value="${r.price}" data-price="${r.id}"></td>
+    <td class="tiny">${r.image?'🖼 ':''}${r.spec_count?r.spec_count+' specs · ':''}${r.tag_list.length} tags</td>
     <td class="neg">${r.flags.map(f=>lab[f]).join(', ')}</td></tr>`).join('')
-   :'<tr><td colspan="8" class="tiny" style="padding:18px 8px">Nothing loaded yet. Choose a file and press Read file.</td></tr>');
+   :'<tr><td colspan="9" class="tiny" style="padding:18px 8px">Nothing loaded yet. Choose a file and press Read file.</td></tr>');
   $('grid').querySelectorAll('[data-sort]').forEach(th=>th.onclick=()=>{
     const k=th.dataset.sort;SORT=SORT.k===k?{k,d:-SORT.d}:{k,d:1};load();});
   $('grid').querySelectorAll('[data-inc]').forEach(el=>el.onchange=async e=>{await api('/api/sync/row',{id:+el.dataset.inc,include:el.checked});load();});
@@ -143,20 +148,20 @@ $('markupbtn').onclick=async()=>{const j=await api('/api/sync/markup',{mode:$('m
   j.ok?(say('Margin applied.',1),load()):say(j.error,0);};
 $('allon').onclick=async()=>{await api('/api/sync/include',{all:true});load();};
 $('alloff').onclick=async()=>{await api('/api/sync/include',{all:false});load();};
-$('savebtn').onclick=async()=>{const j=await api('/api/sync/settings',{push_url:$('push_url').value,import_key:$('import_key').value});
+$('savebtn').onclick=async()=>{const j=await api('/api/sync/settings',{push_url:$('push_url').value,import_key:$('import_key').value,new_availability:$('new_avail').value});
   $('import_key').value='';j.ok?(say('Website settings saved.',1),load()):say(j.error,0);};
 function catList(j){return j.new_categories&&j.new_categories.length?' New categories to be created: '+j.new_categories.join(', ')+'.':'';}
 function newList(j){return j.new_models&&j.new_models.length?' New names: '+j.new_models.slice(0,12).join('; ')+(j.new_models.length>12?' ... and '+(j.new_models.length-12)+' more.':''):'';}
 $('checkbtn').onclick=async()=>{
   $('checkbtn').disabled=true;const j=await api('/api/sync/check',{});$('checkbtn').disabled=false;
   j.ok?say(`CHECK ONLY, nothing was changed. Would update ${j.updated} price(s), ${j.unchanged} already the same, `+
-          `${j.inserted} would be ADDED as new products (stock 0), ${j.skipped} skipped.`+newList(j)+catList(j),1):say(j.error,0);};
+          `${j.inserted} would be ADDED as new products (stock 0), ${j.skipped} skipped. Pictures that would be uploaded: ${j.images_possible}. Descriptions to fill: ${j.described}.`+newList(j)+catList(j),1):say(j.error,0);};
 async function doPush(force){
   const n=S.rows.filter(r=>r.include).length;
-  if(!force&&!confirm(`Push ${n} item(s) to the LIVE website? Price and cost of matching products will be overwritten; new models are added with stock 0.`))return;
+  if(!force&&!confirm(`Push ${n} item(s) to the LIVE website? Price and cost of matching products will be overwritten; new models are added with stock 0 and filled in with description, specs, tags, picture and availability.`))return;
   $('pushbtn').disabled=true;const j=await api('/api/sync/push',{force});$('pushbtn').disabled=false;
   if(j.needs_confirm){if(confirm(j.error+'\\nPush anyway?'))return doPush(true);return;}
-  j.ok?say(`Done. Updated ${j.updated}, unchanged ${j.unchanged}, new ${j.inserted}, skipped ${j.skipped}. Descriptions filled: ${j.described}.`+newList(j)+catList(j)+
+  j.ok?say(`Done. Updated ${j.updated}, unchanged ${j.unchanged}, new ${j.inserted}, skipped ${j.skipped}. Descriptions filled: ${j.described}. Pictures uploaded: ${j.images_saved}.`+newList(j)+catList(j)+
           (j.backups&&j.backups.length?' Backup: '+j.backups[0]+'.':'')+(j.errors.length?' Notes: '+j.errors.slice(0,3).join(' | '):''),1):say(j.error,0);}
 $('pushbtn').onclick=()=>doPush(false);
 document.addEventListener('keydown',e=>{if(e.ctrlKey&&e.shiftKey&&e.altKey&&e.code==='KeyS'){e.preventDefault();flip('admin');}});

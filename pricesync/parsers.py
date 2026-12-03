@@ -80,20 +80,33 @@ def preview_excel(path: str, max_rows: int = 15) -> list[list]:
     return out
 
 
-def parse_excel(path: str, mapping: dict) -> list[dict]:
+def _detect_header(row, aliases, exclude):
+    found = {i: _match_field(c, aliases, exclude) for i, c in enumerate(row)}
+    found = {i: f for i, f in found.items() if f}
+    return found if ("model" in found.values() and "cost" in found.values()) else None
+
+
+def parse_excel(path: str, mapping: dict, img_dir=None) -> list[dict]:
+    """Reads every sheet. Per item it also keeps the extra columns as spec lines (header + unit),
+    the sheet row (for picture matching) and, when img_dir is given, a thumbnail of its picture."""
     import openpyxl
+    from . import enrich
     aliases = mapping["aliases"]
     exclude = tuple(x.lower() for x in mapping.get("exclude", DEFAULT_EXCLUDE))
     items: list[dict] = []
     wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
     for ws in wb.worksheets:
         cols: dict[int, str] = {}
-        for row in ws.iter_rows(values_only=True):
-            if not cols:  # still looking for the header row
-                found = {i: _match_field(c, aliases, exclude) for i, c in enumerate(row)}
-                found = {i: f for i, f in found.items() if f}
-                if "model" in found.values() and "cost" in found.values():
-                    cols = found
+        labels: dict[int, str] = {}
+        for rno, row in enumerate(ws.iter_rows(values_only=True), start=1):
+            hdr = _detect_header(row, aliases, exclude)
+            if hdr and (not cols or _norm(row[next(i for i, f in hdr.items() if f == "model")]) in
+                        {_norm(a) for a in aliases.get("model", [])}):
+                cols = hdr  # first header row, or a repeated one further down the sheet (new section)
+                labels = {i: str(c) for i, c in enumerate(row) if c is not None and i not in cols
+                          and enrich.is_spec_header(c) and not any(x in _norm(c) for x in exclude)}
+                continue
+            if not cols:
                 continue
             data: dict = {}
             for i, f in cols.items():
@@ -103,9 +116,101 @@ def parse_excel(path: str, mapping: dict) -> list[dict]:
                 data["category"] = " ".join(str(ws.title).split())
             it = _make_item(data, mapping.get("default_category", ""), ws.title)
             if it:
+                specs: dict[str, str] = {}
+                for i, h in labels.items():
+                    if i < len(row) and len(specs) < 14:
+                        sp = enrich.make_spec(h, row[i])
+                        if sp and sp[0] not in specs:
+                            specs[sp[0]] = sp[1]
+                it["specs"] = specs
+                it["_row"] = rno
                 items.append(it)
     wb.close()
+    if img_dir is not None:
+        attach_images(path, items, img_dir)
     return items
+
+
+def _same_family(a: str, b: str) -> bool:
+    a, b = a.lower().strip(), b.lower().strip()
+    return bool(a and b) and (a.startswith(b) or b.startswith(a) or a[:8] == b[:8])
+
+
+def attach_images(path: str, items: list[dict], img_dir) -> int:
+    """Match embedded pictures to item rows by their vertical position on the sheet and save small JPEGs.
+    Best effort: pictures that cannot be read (e.g. EMF) or matched are simply skipped."""
+    try:
+        import bisect
+        import hashlib
+        import io
+        from pathlib import Path
+        import openpyxl
+        from PIL import Image
+    except ImportError:
+        return 0
+    img_dir = Path(img_dir)
+    img_dir.mkdir(parents=True, exist_ok=True)
+    wb = openpyxl.load_workbook(path)  # not read-only: pictures are only loaded in normal mode
+    by_sheet: dict[str, dict[int, dict]] = {}
+    for it in items:
+        by_sheet.setdefault(it["source"], {})[it["_row"]] = it
+    emu_pt, saved = 12700, 0
+    for ws in wb.worksheets:
+        rows = by_sheet.get(ws.title)
+        if not rows or not ws._images:
+            continue
+        dflt = ws.sheet_format.defaultRowHeight or 15
+        tops = [0.0]
+        for r in range(1, ws.max_row + 80):
+            rd = ws.row_dimensions.get(r)
+            tops.append(tops[-1] + (rd.height if rd is not None and rd.height else dflt))
+        got: dict[int, bytes] = {}
+        for im in ws._images:
+            try:
+                a = im.anchor
+                f = a._from
+                top = tops[f.row] + f.rowOff / emu_pt
+                if type(a).__name__ == "TwoCellAnchor":
+                    bot = tops[a.to.row] + a.to.rowOff / emu_pt
+                else:
+                    bot = top + (a.ext.height / emu_pt if a.ext is not None else 0)
+                r = bisect.bisect_right(tops, (top + bot) / 2)
+                if r not in rows or r in got:       # picture taller than its row: fall back to its top row
+                    r = f.row + 1
+                if r in rows and r not in got:
+                    pil = Image.open(io.BytesIO(im._data()))
+                    pil.load()
+                    if min(pil.size) < 50:      # 1px placeholder pictures
+                        continue
+                    if pil.mode in ("RGBA", "LA", "P"):
+                        pil = pil.convert("RGBA")
+                        bg = Image.new("RGB", pil.size, "white")
+                        bg.paste(pil, mask=pil.split()[-1])
+                        pil = bg
+                    else:
+                        pil = pil.convert("RGB")
+                    pil.thumbnail((700, 700))
+                    buf = io.BytesIO()
+                    pil.save(buf, "JPEG", quality=82, optimize=True)
+                    got[r] = buf.getvalue()
+            except Exception:
+                continue
+        last_r, last_model = None, ""
+        for r in sorted(rows):
+            it = rows[r]
+            data = got.get(r)
+            if data is None and last_r is not None and r - last_r <= 6 and \
+                    _same_family(it["model"], last_model):
+                data = got.get(last_r)       # a variant right under a pictured model shares its picture
+            elif data is not None:
+                last_r, last_model = r, it["model"]
+            if data:
+                name = hashlib.sha1(data).hexdigest()[:16] + ".jpg"
+                (img_dir / name).write_bytes(data)
+                it["image"] = name
+                saved += 1
+    wb.close()
+    return saved
 
 
 # --------------------------------------------------------------------------- PDF
@@ -254,10 +359,10 @@ def parse_pdf(path: str, mapping: dict) -> list[dict]:
     return items or parse_pdf_grid(path, mapping)
 
 
-def parse_file(path: str, mapping: dict) -> list[dict]:
+def parse_file(path: str, mapping: dict, img_dir=None) -> list[dict]:
     p = path.lower()
     if p.endswith((".xlsx", ".xlsm")):
-        return parse_excel(path, mapping)
+        return parse_excel(path, mapping, img_dir)
     if p.endswith(".pdf"):
         return parse_pdf(path, mapping)
     raise ValueError("Unsupported file type. Use .pdf or .xlsx")

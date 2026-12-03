@@ -5,13 +5,14 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import tempfile
 import uuid
 from urllib.parse import urlparse
 
 from flask import jsonify, request
 
-from . import parsers, priceflow, pricing, pusher, store
+from . import enrich, parsers, priceflow, pricing, pusher, store
 from .syncpage import SYNC_HTML, SYNC_JS
 
 PORT = 5057
@@ -85,6 +86,8 @@ def create_app():
         out = []
         for r in rows(con):
             r["flags"] = pricing.flag_item(r["price"], r["cost"], r["srp"])
+            r["spec_count"] = len(json.loads(r.pop("specs") or "{}"))
+            r["tag_list"] = json.loads(r.pop("tags") or "[]")
             out.append(r)
         maps = {r["name"]: json.loads(r["body"]) for r in con.execute("SELECT * FROM mappings ORDER BY name")}
         presets = [[c[0], round(c[2] * 100, 1)] for c in priceflow.load_config()["categories"]]
@@ -108,20 +111,29 @@ def create_app():
         with tempfile.TemporaryDirectory() as td:
             path = os.path.join(td, "upload" + ext)  # never trust the client filename
             f.save(path)
+            img_dir = store.DATA_DIR / "images"
+            if img_dir.exists():
+                for old in img_dir.glob("*.jpg"):
+                    old.unlink(missing_ok=True)
             try:
-                items = parsers.dedupe(parsers.parse_file(path, mapping))
+                items = parsers.dedupe(parsers.parse_file(path, mapping, img_dir))
             except Exception as e:  # corrupt/unsupported file: report, don't crash
                 return jsonify(ok=False, error=f"Could not read file: {e}"), 400
         if not items:
             return jsonify(ok=False, error="No items found. Check the supplier mapping (header names)."), 400
         batch = uuid.uuid4().hex[:8]
+        brand = mapping.get("brand") or re.split(r"[\s/(]+", supplier.strip())[0]
         con.execute("DELETE FROM staging")
         for it in items:
             price = compute_price(it["cost"], s["markup_mode"], s["markup_amount"], s["rounding"],
                                   mapping.get("cost_includes_vat"))
+            tags = enrich.make_tags(it["model"], it["description"], it["category"], brand)
             con.execute(
-                "INSERT INTO staging(batch,supplier,model,description,category,cost,srp,price) VALUES(?,?,?,?,?,?,?,?)",
-                (batch, supplier, it["model"], it["description"], it["category"], it["cost"], it["srp"], price))
+                "INSERT INTO staging(batch,supplier,model,description,category,cost,srp,price,specs,tags,image)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                (batch, supplier, it["model"], it["description"], it["category"], it["cost"], it["srp"], price,
+                 json.dumps(it.get("specs") or {}, ensure_ascii=False), json.dumps(tags, ensure_ascii=False),
+                 it.get("image", "")))
         con.commit()
         store.audit(con, "parse", f"{supplier}: {len(items)} items from {os.path.basename(f.filename)}")
         return jsonify(ok=True, count=len(items))
@@ -181,7 +193,9 @@ def create_app():
         if not todo:
             return jsonify(ok=False, error="Nothing ticked to check"), 400
         try:
-            res = pusher.push(todo, s["push_url"], s["import_key"], dry_run=True)
+            res = pusher.push(todo, s["push_url"], s["import_key"], dry_run=True,
+                              availability=s.get("new_availability", "order_basis"),
+                              img_dir=store.DATA_DIR / "images")
         except Exception as e:
             store.audit(con, "check_failed", str(e))
             return jsonify(ok=False, error=str(e)), 502
@@ -200,7 +214,9 @@ def create_app():
         if not todo:
             return jsonify(ok=False, error="Nothing to push"), 400
         try:
-            res = pusher.push(todo, s["push_url"], s["import_key"])
+            res = pusher.push(todo, s["push_url"], s["import_key"],
+                              availability=s.get("new_availability", "order_basis"),
+                              img_dir=store.DATA_DIR / "images")
         except Exception as e:
             store.audit(con, "push_failed", str(e))
             return jsonify(ok=False, error=str(e)), 502
@@ -218,8 +234,17 @@ def create_app():
             s["push_url"] = j["push_url"].strip()
         if j.get("import_key"):  # blank = keep the existing key
             s["import_key"] = j["import_key"].strip()
+        if j.get("new_availability") in ("order_basis", "in_stock", ""):
+            s["new_availability"] = j["new_availability"]
         store.save_settings(s)
         return jsonify(ok=True)
+
+    @app.get("/api/sync/img/<name>")
+    def sync_img(name):
+        from flask import send_from_directory, abort
+        if not re.fullmatch(r"[0-9a-f]{16}\.jpg", name):
+            abort(404)
+        return send_from_directory(store.DATA_DIR / "images", name, mimetype="image/jpeg", max_age=0)
 
     @app.post("/api/sync/mapping")
     def sync_mapping():

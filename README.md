@@ -46,3 +46,11 @@ Each supplier can be marked VAT-registered or non-VAT in its mapping (default: f
 Grid/matrix pricelists (e.g. IIDC CPU+Motherboard bundles) and scanned image PDFs.
 
 Developers: `pip install -r requirements-dev.txt` then `python -m pytest`.
+
+## Auto-fill of new products
+For Excel files the app also reads the extra columns as **specs** (e.g. `Lens (mm)` + `2.8` -> `Lens: 2.8 mm`), builds
+**tags** (brand, category, model family, keywords like AcuSense/PoE/4K), extracts the **pictures** embedded in the sheet
+(matched to the item row by position) and sends the short **description**. New products get the availability chosen in
+Website settings (default *Order Basis*, so they show in the shop at 0 stock). Existing products are never overwritten:
+description, tags and spec lines are only filled where empty, and a picture is only added when there is none.
+Pictures are uploaded in small batches after the prices are saved. Needs the updated `admin-inventory.php` on the server.

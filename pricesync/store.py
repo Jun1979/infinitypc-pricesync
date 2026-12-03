@@ -20,7 +20,7 @@ SEED_MAPPINGS = {
               "cost": ["1 units"], "srp": []}, "default_category": "Components"},
     "Hikvision": {"aliases": {"model": ["model name", "model", "product model"], "description": ["description"],
               "cost": ["dp", "dealer price", "dealer"], "srp": ["srp"]}, "default_category": "",
-              "cost_includes_vat": False, "category_from_sheet": True},
+              "cost_includes_vat": False, "category_from_sheet": True, "brand": "Hikvision"},
     "Ramsta / HKC / Skihotar": {"aliases": {"model": ["model", "item code"], "description": ["description"],
               "cost": ["dealer price", "dealer", "dp"], "srp": ["srp"]}, "default_category": "Monitors"},
 }
@@ -36,12 +36,16 @@ def connect() -> sqlite3.Connection:
         CREATE TABLE IF NOT EXISTS staging(
             id INTEGER PRIMARY KEY AUTOINCREMENT, batch TEXT, supplier TEXT,
             model TEXT, description TEXT, category TEXT, cost REAL, srp REAL,
-            price REAL, include INTEGER DEFAULT 1);
+            price REAL, include INTEGER DEFAULT 1, specs TEXT DEFAULT '{}', tags TEXT DEFAULT '[]', image TEXT DEFAULT '');
         CREATE TABLE IF NOT EXISTS audit(
             id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT DEFAULT (datetime('now','localtime')),
             action TEXT, detail TEXT);
         """
     )
+    cols = {r["name"] for r in con.execute("PRAGMA table_info(staging)")}   # upgrade older databases
+    for c, d in (("specs", "'{}'"), ("tags", "'[]'"), ("image", "''")):
+        if c not in cols:
+            con.execute(f"ALTER TABLE staging ADD COLUMN {c} TEXT DEFAULT {d}")
     for n, b in SEED_MAPPINGS.items():  # adds only names that do not exist yet; never overwrites edits
         con.execute("INSERT OR IGNORE INTO mappings VALUES(?,?)", (n, json.dumps(b)))
     con.commit()
@@ -56,7 +60,8 @@ def audit(con, action: str, detail: str = "") -> None:
 def load_settings() -> dict:
     f = DATA_DIR / "settings.json"
     base = {"push_url": "https://aeoph.com/fb/admin-inventory.php?ipc_import=1", "import_key": "",
-            "markup_mode": "margin", "markup_amount": 25.0, "rounding": 5}
+            "markup_mode": "margin", "markup_amount": 25.0, "rounding": 5,
+            "new_availability": "order_basis"}
     if f.exists():
         base.update(json.loads(f.read_text("utf-8")))
     return base
