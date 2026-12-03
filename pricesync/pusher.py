@@ -7,6 +7,8 @@ from pathlib import Path
 
 import requests
 
+from . import enrich
+
 BATCH = 500         # each request makes the server save + sync once, so keep batches big
 IMG_BATCH = 12      # pictures are sent in small requests (the server caps one request at ~3MB)
 
@@ -28,7 +30,7 @@ def _json(v, default):
 def _specs_with_brand(r) -> dict:
     """Brand and Model first (future search/category filters), then the supplier's own spec columns."""
     out = {}
-    brand = (r.get("brand") or "").strip()
+    brand = enrich.real_brand(r.get("brand"), r.get("supplier"))
     if brand:
         out["Brand"] = brand
     out["Model"] = r["model"]
@@ -47,7 +49,8 @@ def _clean_tags(r) -> list:
 def build_payload(rows, availability: str = "") -> list[dict]:
     return [
         {"model": r["model"], "name": r.get("store_name") or "", "category": r["category"] or "Uncategorized",
-         "brand": (r.get("brand") or "").strip(),
+         "brand": enrich.real_brand(r.get("brand"), r.get("supplier")),
+         "supplier": (r.get("supplier") or "").strip(),  # only so the website can strip it from names/tags/specs
          "description": clean_description(r.get("description")),
          "specs": _specs_with_brand(r), "tags": _clean_tags(r),
          "availability": availability,

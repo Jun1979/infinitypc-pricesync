@@ -86,3 +86,13 @@ def make_name(model: str, description: str, brand: str = "", max_desc: int = 60,
     head = model if (not brand or brand.lower() in model.lower()) else f"{brand} {model}"
     name = f"{head} - {desc}" if desc else head
     return name[:limit].rstrip()
+
+
+def real_brand(brand: str, supplier: str) -> str:
+    """A brand that is only the supplier's name (older staged rows) is not a product brand: drop it."""
+    b = (brand or "").strip()
+    sup = (supplier or "").strip().lower()
+    if not b or not sup:
+        return b
+    first = re.split(r"[\s/(]+", sup)[0]
+    return "" if b.lower() in (sup, first) else b

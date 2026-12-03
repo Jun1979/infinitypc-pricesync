@@ -71,7 +71,7 @@ def create_app():
         out = [dict(r) for r in con.execute(q)]
         auto = store.load_settings().get("auto_name", True)
         for r in out:   # friendly store name for NEW products; the model stays the SKU used for matching
-            r["store_name"] = enrich.make_name(r["model"], r["description"], r.get("brand") or "") if auto else ""
+            r["store_name"] = enrich.make_name(r["model"], r["description"], enrich.real_brand(r.get("brand"), r.get("supplier"))) if auto else ""
         return out
 
     @app.get("/sync")
@@ -126,7 +126,7 @@ def create_app():
         if not items:
             return jsonify(ok=False, error="No items found. Check the supplier mapping (header names)."), 400
         batch = uuid.uuid4().hex[:8]
-        brand = mapping.get("brand") or re.split(r"[\s/(]+", supplier.strip())[0]
+        brand = (mapping.get("brand") or "").strip()  # never the supplier name: only a real product brand (set in the mapping)
         con.execute("DELETE FROM staging")
         for it in items:
             price = compute_price(it["cost"], s["markup_mode"], s["markup_amount"], s["rounding"],
