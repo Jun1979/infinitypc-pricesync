@@ -153,7 +153,12 @@ $('allon').onclick=async()=>{await api('/api/sync/include',{all:true});load();};
 $('alloff').onclick=async()=>{await api('/api/sync/include',{all:false});load();};
 $('savebtn').onclick=async()=>{const j=await api('/api/sync/settings',{push_url:$('push_url').value,import_key:$('import_key').value,new_availability:$('new_avail').value,auto_name:$('auto_name').value});
   $('import_key').value='';j.ok?(say('Website settings saved.',1),load()):say(j.error,0);};
-function catList(j){return j.new_categories&&j.new_categories.length?' New categories to be created: '+j.new_categories.join(', ')+'.':'';}
+function catList(j){let t='';const cs=j.category_summary||{};const k=Object.keys(cs);
+  if(k.length)t+=' Goes to: '+k.slice(0,10).map(x=>x+' ('+cs[x]+')').join('; ')+(k.length>10?' ...':'')+'.';
+  if(j.relocated)t+=' Moved from sheet-name categories: '+j.relocated+'.';
+  if(j.new_categories&&j.new_categories.length)t+=' New main categories: '+j.new_categories.join(', ')+'.';
+  if(j.new_subcategories&&j.new_subcategories.length)t+=' New subcategories: '+j.new_subcategories.join(', ')+'.';
+  return t;}
 function newList(j){return j.new_models&&j.new_models.length?' New names: '+j.new_models.slice(0,12).join('; ')+(j.new_models.length>12?' ... and '+(j.new_models.length-12)+' more.':''):'';}
 $('checkbtn').onclick=async()=>{
   $('checkbtn').disabled=true;const j=await api('/api/sync/check',{});$('checkbtn').disabled=false;

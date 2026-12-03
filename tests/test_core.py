@@ -257,7 +257,7 @@ def test_enrich_specs_and_tags():
     assert enrich.make_spec("Warranty", "-") is None
     assert not enrich.is_spec_header("Product Image") and not enrich.is_spec_header("DP")
     t = enrich.make_tags("DS-7604NXI-K1 (B)", "4ch AcuSense 4K NVR; PoE", "NVR", "Hikvision")
-    assert t[:3] == ["Hikvision", "NVR", "DS-7604NXI-K1"] and "AcuSense" in t and "4K" in t and len(t) <= 10
+    assert t[0] == "DS-7604NXI-K1" and "Hikvision" not in t and "NVR" in t and "AcuSense" in t and "4K" in t and len(t) <= 10
 
 
 def test_excel_specs_repeated_header_and_picture(tmp_path):
@@ -302,7 +302,7 @@ def test_push_payload_has_extras_and_uploads_pictures(tmp_path, monkeypatch):
              "specs": "{}", "tags": "[]", "image": ""}]
     res = pusher.push(rows, "https://x.test/a.php?ipc_import=1", "K", availability="order_basis", img_dir=tmp_path)
     first = calls[0][1][0]
-    assert first["specs"] == {"Lens": "2 mm"} and first["tags"] == ["NVR"] and first["availability"] == "order_basis"
+    assert first["specs"] == {"Model": "A", "Lens": "2 mm"} and first["tags"] == [] and first["availability"] == "order_basis"
     assert res["images_saved"] == 1 and calls[1][0].endswith("ipc_images=1")   # only A has a picture
     calls.clear()
     res = pusher.push(rows, "https://x.test/a.php?ipc_import=1", "K", dry_run=True, img_dir=tmp_path)

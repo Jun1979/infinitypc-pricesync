@@ -61,8 +61,7 @@ def make_tags(model: str, description: str, category: str, brand: str = "", limi
         if t and 1 < len(t) <= 30 and t.lower() not in {x.lower() for x in out}:
             out.append(t)
 
-    add(brand)
-    add(category)
+    # supplier/brand name and the sheet name are deliberately NOT tags (brand lives in the Brand spec)
     base = re.split(r"[ (]", model.strip(), maxsplit=1)[0]
     add(base)
     text = f"{model} {description}"

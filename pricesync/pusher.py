@@ -25,11 +25,31 @@ def _json(v, default):
         return default
 
 
+def _specs_with_brand(r) -> dict:
+    """Brand and Model first (future search/category filters), then the supplier's own spec columns."""
+    out = {}
+    brand = (r.get("brand") or "").strip()
+    if brand:
+        out["Brand"] = brand
+    out["Model"] = r["model"]
+    for k, v in _json(r.get("specs"), {}).items():
+        if k.strip().lower() not in ("brand", "model"):
+            out[k] = v
+    return out
+
+
+def _clean_tags(r) -> list:
+    drop = {(r.get("brand") or "").strip().lower(), (r.get("category") or "").strip().lower(),
+            (r.get("supplier") or "").strip().lower()} - {""}
+    return [t for t in _json(r.get("tags"), []) if str(t).strip().lower() not in drop]
+
+
 def build_payload(rows, availability: str = "") -> list[dict]:
     return [
         {"model": r["model"], "name": r.get("store_name") or "", "category": r["category"] or "Uncategorized",
+         "brand": (r.get("brand") or "").strip(),
          "description": clean_description(r.get("description")),
-         "specs": _json(r.get("specs"), {}), "tags": _json(r.get("tags"), []),
+         "specs": _specs_with_brand(r), "tags": _clean_tags(r),
          "availability": availability,
          "cost": round(float(r["cost"]), 2), "price": round(float(r["price"]), 2),
          "supplier_reference_price": r["srp"]}
@@ -68,7 +88,8 @@ def push(rows, url: str, key: str, timeout: int = 60, dry_run: bool = False,
         raise ValueError("Import key is not set (Website settings)")
     payload = build_payload(rows, availability)
     total = {"inserted": 0, "updated": 0, "unchanged": 0, "skipped": 0, "errors": [], "described": 0,
-             "new_models": [], "new_categories": [], "backups": [], "dry_run": dry_run,
+             "new_models": [], "new_categories": [], "new_subcategories": [], "category_summary": {},
+             "relocated": 0, "backups": [], "dry_run": dry_run,
              "images_saved": 0, "images_possible": 0}
     need: list[str] = []
     for i in range(0, len(payload), BATCH):
@@ -80,6 +101,12 @@ def push(rows, url: str, key: str, timeout: int = 60, dry_run: bool = False,
         for c in j.get("new_categories", []):
             if c not in total["new_categories"]:
                 total["new_categories"].append(c)
+        for c in j.get("new_subcategories", []):
+            if c not in total["new_subcategories"]:
+                total["new_subcategories"].append(c)
+        for k, v in (j.get("category_summary") or {}).items():
+            total["category_summary"][k] = total["category_summary"].get(k, 0) + int(v)
+        total["relocated"] += int(j.get("relocated", 0))
         if j.get("backup"):
             total["backups"].append(j["backup"])
         need += j.get("need_image", [])
