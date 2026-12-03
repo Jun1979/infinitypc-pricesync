@@ -39,7 +39,8 @@ SYNC_HTML = """
   <div class="toolbar"><button class="btn plain" id="allon">Tick all</button>
     <button class="btn plain" id="alloff">Untick all</button></div>
   <div class="scroll" style="max-height:440px;overflow:auto"><table id="grid"></table></div>
-  <p style="margin:15px 0 0"><button class="btn" id="pushbtn">Push to website</button>
+  <p style="margin:15px 0 0"><button class="btn ghost" id="checkbtn">Check first (no changes)</button>
+    <button class="btn" id="pushbtn">Push to website</button>
     <button class="btn plain" id="setbtn">Website settings</button></p>
   <div id="setbox" style="display:none;margin-top:14px">
     <div class="row">
@@ -122,12 +123,18 @@ $('allon').onclick=async()=>{await api('/api/sync/include',{all:true});load();};
 $('alloff').onclick=async()=>{await api('/api/sync/include',{all:false});load();};
 $('savebtn').onclick=async()=>{const j=await api('/api/sync/settings',{push_url:$('push_url').value,import_key:$('import_key').value});
   $('import_key').value='';j.ok?(say('Website settings saved.',1),load()):say(j.error,0);};
+function newList(j){return j.new_models&&j.new_models.length?' New names: '+j.new_models.slice(0,12).join('; ')+(j.new_models.length>12?' ... and '+(j.new_models.length-12)+' more.':''):'';}
+$('checkbtn').onclick=async()=>{
+  $('checkbtn').disabled=true;const j=await api('/api/sync/check',{});$('checkbtn').disabled=false;
+  j.ok?say(`CHECK ONLY, nothing was changed. Would update ${j.updated} price(s), ${j.unchanged} already the same, `+
+          `${j.inserted} would be ADDED as new products (stock 0), ${j.skipped} skipped.`+newList(j),1):say(j.error,0);};
 async function doPush(force){
   const n=S.rows.filter(r=>r.include).length;
   if(!force&&!confirm(`Push ${n} item(s) to the LIVE website? Price and cost of matching products will be overwritten; new models are added with stock 0.`))return;
   $('pushbtn').disabled=true;const j=await api('/api/sync/push',{force});$('pushbtn').disabled=false;
   if(j.needs_confirm){if(confirm(j.error+'\\nPush anyway?'))return doPush(true);return;}
-  j.ok?say(`Done. Updated ${j.updated}, new ${j.inserted}, skipped ${j.skipped}.`+(j.errors.length?' Notes: '+j.errors.slice(0,3).join(' | '):''),1):say(j.error,0);}
+  j.ok?say(`Done. Updated ${j.updated}, unchanged ${j.unchanged}, new ${j.inserted}, skipped ${j.skipped}.`+newList(j)+
+          (j.backups&&j.backups.length?' Backup: '+j.backups[0]+'.':'')+(j.errors.length?' Notes: '+j.errors.slice(0,3).join(' | '):''),1):say(j.error,0);}
 $('pushbtn').onclick=()=>doPush(false);
 document.addEventListener('keydown',e=>{if(e.ctrlKey&&e.shiftKey&&e.altKey&&e.code==='KeyS'){e.preventDefault();flip('admin');}});
 $('selftest').onclick=async()=>{const j=await api('/api/sync/admin/selftest',{});$('adminout').textContent=(j.ok?'ALL PASS\\n':'FAILED\\n')+JSON.stringify(j.checks,null,1);};

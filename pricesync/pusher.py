@@ -15,22 +15,39 @@ def build_payload(rows) -> list[dict]:
     ]
 
 
-def push(rows, url: str, key: str, timeout: int = 60) -> dict:
+def _url(url: str, dry_run: bool) -> str:
+    if not dry_run:
+        return url
+    return url + ("&" if "?" in url else "?") + "dry_run=1"
+
+
+def push(rows, url: str, key: str, timeout: int = 60, dry_run: bool = False) -> dict:
+    """dry_run=True asks the server to count what would change without saving anything."""
     if not url.startswith("https://"):
         raise ValueError("Push URL must be https")
     if not key:
-        raise ValueError("Import key is not set (Settings)")
+        raise ValueError("Import key is not set (Website settings)")
     payload = build_payload(rows)
-    total = {"inserted": 0, "updated": 0, "skipped": 0, "errors": []}
+    total = {"inserted": 0, "updated": 0, "unchanged": 0, "skipped": 0, "errors": [],
+             "new_models": [], "backups": [], "dry_run": dry_run}
     for i in range(0, len(payload), BATCH):
-        r = requests.post(url, json=payload[i:i + BATCH], headers={"X-Import-Key": key}, timeout=timeout)
+        r = requests.post(_url(url, dry_run), json=payload[i:i + BATCH],
+                          headers={"X-Import-Key": key}, timeout=timeout)
+        try:
+            j = r.json()
+        except ValueError:
+            raise RuntimeError(
+                f"The website did not answer with JSON (HTTP {r.status_code}). It is probably showing the "
+                "login page or a PHP error: make sure the updated admin-inventory.php is uploaded. "
+                f"It starts with: {r.text[:80].strip()!r}")
         if r.status_code == 403:
             raise PermissionError("Website rejected the import key")
-        r.raise_for_status()
-        j = r.json()
-        if not j.get("ok"):
-            raise RuntimeError(j.get("error", "unknown server error"))
-        for k in ("inserted", "updated", "skipped"):
+        if r.status_code >= 400 or not j.get("ok"):
+            raise RuntimeError(j.get("error", f"server error (HTTP {r.status_code})"))
+        for k in ("inserted", "updated", "unchanged", "skipped"):
             total[k] += int(j.get(k, 0))
         total["errors"] += j.get("errors", [])
+        total["new_models"] += j.get("new_models", [])
+        if j.get("backup"):
+            total["backups"].append(j["backup"])
     return total

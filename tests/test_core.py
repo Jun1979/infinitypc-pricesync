@@ -100,6 +100,7 @@ def test_full_flow_and_key_never_leaks(client, tmp_path, monkeypatch):
     from pricesync import pusher
     class R:
         status_code = 200
+        text = "{}"
         def raise_for_status(self): pass
         def json(self): return {"ok": True, "inserted": 0, "updated": 1, "skipped": 0, "errors": []}
     def fake_post(url, json=None, headers=None, timeout=0):
@@ -179,3 +180,36 @@ def test_supplier_vat_flag_overrides_settings(client, tmp_path):
         client.post("/api/sync/parse", data={"supplier": sup, "file": (open(p, "rb"), "x.xlsx")})
         client.post("/api/sync/markup", json={"mode": "margin", "amount": 25, "rounding": 0})
         assert client.get("/api/sync/state").get_json()["rows"][0]["price"] == want, sup
+
+
+def _push_setup(client, tmp_path):
+    p = _xlsx(tmp_path, ["Model", "Dealer Price"], [["A1", "500"]])
+    client.post("/api/sync/parse", data={"supplier": "Tenda", "file": (open(p, "rb"), "x.xlsx")})
+    client.post("/api/sync/settings", json={"import_key": "K"})
+
+
+def test_check_is_a_dry_run_and_reports_new_models(client, tmp_path, monkeypatch):
+    _push_setup(client, tmp_path)
+    from pricesync import pusher
+    seen = {}
+    class R:
+        status_code = 200; text = "{}"
+        def json(self): return {"ok": True, "dry_run": True, "inserted": 1, "updated": 0, "unchanged": 0,
+                                "skipped": 0, "new_models": ["A1"], "errors": []}
+    def fake_post(url, json=None, headers=None, timeout=0):
+        seen["url"] = url; return R()
+    monkeypatch.setattr(pusher.requests, "post", fake_post)
+    j = client.post("/api/sync/check", json={}).get_json()
+    assert j["ok"] and j["new_models"] == ["A1"] and j["dry_run"] is True
+    assert seen["url"].endswith("?ipc_import=1&dry_run=1")
+
+
+def test_login_page_answer_gives_clear_message_not_json_error(client, tmp_path, monkeypatch):
+    _push_setup(client, tmp_path)
+    from pricesync import pusher
+    class R:
+        status_code = 200; text = "\n\n\n\n<!DOCTYPE html><title>Admin Login</title>"
+        def json(self): raise ValueError("Expecting value: line 1 column 5 (char 4)")
+    monkeypatch.setattr(pusher.requests, "post", lambda *a, **k: R())
+    j = client.post("/api/sync/push", json={}).get_json()
+    assert "did not answer with JSON" in j["error"] and "Expecting value" not in j["error"]

@@ -172,6 +172,22 @@ def create_app():
         con.commit()
         return jsonify(ok=True)
 
+    @app.post("/api/sync/check")
+    def sync_check():
+        """Dry run: the website counts what a push would change and saves nothing."""
+        con = store.connect()
+        s = store.load_settings()
+        todo = rows(con, only_included=True)
+        if not todo:
+            return jsonify(ok=False, error="Nothing ticked to check"), 400
+        try:
+            res = pusher.push(todo, s["push_url"], s["import_key"], dry_run=True)
+        except Exception as e:
+            store.audit(con, "check_failed", str(e))
+            return jsonify(ok=False, error=str(e)), 502
+        store.audit(con, "check", f"{len(todo)} rows -> would update {res['updated']} new {res['inserted']}")
+        return jsonify(ok=True, **res)
+
     @app.post("/api/sync/push")
     def sync_push():
         con = store.connect()
@@ -188,7 +204,8 @@ def create_app():
         except Exception as e:
             store.audit(con, "push_failed", str(e))
             return jsonify(ok=False, error=str(e)), 502
-        store.audit(con, "push", f"{len(todo)} rows -> ins {res['inserted']} upd {res['updated']} skip {res['skipped']}")
+        store.audit(con, "push", f"{len(todo)} rows -> ins {res['inserted']} upd {res['updated']} "
+                                 f"same {res['unchanged']} skip {res['skipped']}")
         return jsonify(ok=True, **res)
 
     @app.post("/api/sync/settings")
