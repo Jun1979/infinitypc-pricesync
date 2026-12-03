@@ -1,47 +1,83 @@
-"""Local Flask UI. Binds to 127.0.0.1 only; every POST needs the per-run token."""
+"""One local app: PriceFlow (quote, supplier check, build, products, margins, settings)
+plus the supplier price-file importer. Binds to 127.0.0.1 only."""
 from __future__ import annotations
 
 import io
 import json
 import os
-import secrets
 import tempfile
 import uuid
+from urllib.parse import urlparse
 
-from flask import Flask, jsonify, render_template, request
+from flask import jsonify, request
 
-from . import parsers, pricing, pusher, store
+from . import parsers, priceflow, pricing, pusher, store
+from .syncpage import SYNC_HTML, SYNC_JS
 
+PORT = 5057
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
 MAX_UPLOAD = 25 * 1024 * 1024
+_registered = False
 
 
-def create_app() -> Flask:
-    app = Flask(__name__)
+def compute_price(cost: float, mode: str, amount: float, step: int) -> float:
+    if mode == "margin":
+        cfg = priceflow.load_config()
+        return pricing.apply_margin_vat(cost, amount, step, cfg["vat_rate"],
+                                        bool(cfg["cost_inclusive"]), bool(cfg["price_inclusive"]))
+    return pricing.apply_markup(cost, mode, amount, step)
+
+
+def _valid_markup(j):
+    mode, amount, step = j["mode"], float(j["amount"]), int(j.get("rounding", 0))
+    if mode not in ("margin", "percent", "fixed") or step not in pricing.ROUNDINGS or amount < -100 or amount > 1e6:
+        raise ValueError
+    return mode, amount, step
+
+
+def create_app():
+    global _registered
+    app = priceflow.app
+    if _registered:
+        return app
+    _registered = True
     app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD
-    token = secrets.token_urlsafe(24)
 
+    # ---- hardening for the whole app (PriceFlow's publish/settings POSTs included) ----
     @app.before_request
     def _guard():
-        if request.method == "POST" and request.headers.get("X-Token") != token:
-            return jsonify(ok=False, error="Bad or missing token. Reload the page."), 403
+        host = request.host.rsplit(":", 1)[0].lower() if not request.host.startswith("[") else "[::1]"
+        if host not in LOCAL_HOSTS:  # DNS-rebinding defence
+            return jsonify(ok=False, error="Local access only"), 403
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            origin = request.headers.get("Origin")
+            if origin and urlparse(origin).netloc != request.host:  # cross-site form/fetch
+                return jsonify(ok=False, error="Cross-site request blocked"), 403
+            if request.headers.get("Sec-Fetch-Site") == "cross-site":
+                return jsonify(ok=False, error="Cross-site request blocked"), 403
 
     @app.after_request
     def _headers(r):
         r.headers["X-Frame-Options"] = "DENY"
+        r.headers["X-Content-Type-Options"] = "nosniff"
+        r.headers["Referrer-Policy"] = "same-origin"
         r.headers["Cache-Control"] = "no-store"
-        r.headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'"
         return r
-
-    @app.get("/")
-    def index():
-        return render_template("index.html", token=token)
 
     def rows(con, only_included=False):
         q = "SELECT * FROM staging" + (" WHERE include=1" if only_included else "") + " ORDER BY id"
         return [dict(r) for r in con.execute(q)]
 
-    @app.get("/api/state")
-    def state():
+    @app.get("/sync")
+    def sync_page():
+        cfg = priceflow.load_config()
+        if not cfg.get("setup_done"):
+            from flask import redirect, url_for
+            return redirect(url_for("setup_page"))
+        return priceflow.page("Import price file", "sync", SYNC_HTML, SYNC_JS)
+
+    @app.get("/api/sync/state")
+    def sync_state():
         con = store.connect()
         s = store.load_settings()
         s["import_key_set"] = bool(s.pop("import_key", ""))
@@ -50,10 +86,11 @@ def create_app() -> Flask:
             r["flags"] = pricing.flag_item(r["price"], r["cost"], r["srp"])
             out.append(r)
         maps = {r["name"]: json.loads(r["body"]) for r in con.execute("SELECT * FROM mappings ORDER BY name")}
-        return jsonify(settings=s, mappings=maps, rows=out)
+        presets = [[c[0], round(c[2] * 100, 1)] for c in priceflow.load_config()["categories"]]
+        return jsonify(settings=s, mappings=maps, rows=out, presets=presets)
 
-    @app.post("/api/parse")
-    def parse():
+    @app.post("/api/sync/parse")
+    def sync_parse():
         f = request.files.get("file")
         supplier = request.form.get("supplier", "")
         if not f or not f.filename:
@@ -79,7 +116,7 @@ def create_app() -> Flask:
         batch = uuid.uuid4().hex[:8]
         con.execute("DELETE FROM staging")
         for it in items:
-            price = pricing.apply_markup(it["cost"], s["markup_mode"], s["markup_amount"], s["rounding"])
+            price = compute_price(it["cost"], s["markup_mode"], s["markup_amount"], s["rounding"])
             con.execute(
                 "INSERT INTO staging(batch,supplier,model,description,category,cost,srp,price) VALUES(?,?,?,?,?,?,?,?)",
                 (batch, supplier, it["model"], it["description"], it["category"], it["cost"], it["srp"], price))
@@ -87,31 +124,26 @@ def create_app() -> Flask:
         store.audit(con, "parse", f"{supplier}: {len(items)} items from {os.path.basename(f.filename)}")
         return jsonify(ok=True, count=len(items))
 
-    @app.post("/api/markup")
-    def markup():
-        j = request.get_json(force=True)
+    @app.post("/api/sync/markup")
+    def sync_markup():
+        j = request.get_json(force=True, silent=True) or {}
         try:
-            mode, amount, step = j["mode"], float(j["amount"]), int(j.get("rounding", 0))
-            if mode not in ("percent", "fixed") or step not in pricing.ROUNDINGS or amount < -100 or amount > 1e6:
-                raise ValueError
+            mode, amount, step = _valid_markup(j)
         except (KeyError, ValueError, TypeError):
-            return jsonify(ok=False, error="Invalid markup values"), 400
+            return jsonify(ok=False, error="Invalid margin values"), 400
         con = store.connect()
-        ids = j.get("ids")
         for r in rows(con):
-            if ids is None or r["id"] in ids:
-                con.execute("UPDATE staging SET price=? WHERE id=?",
-                            (pricing.apply_markup(r["cost"], mode, amount, step), r["id"]))
+            con.execute("UPDATE staging SET price=? WHERE id=?", (compute_price(r["cost"], mode, amount, step), r["id"]))
         con.commit()
         s = store.load_settings()
         s.update(markup_mode=mode, markup_amount=amount, rounding=step)
         store.save_settings(s)
-        store.audit(con, "markup", f"{mode} {amount} step {step} on {'all' if ids is None else len(ids)} rows")
+        store.audit(con, "markup", f"{mode} {amount} step {step}")
         return jsonify(ok=True)
 
-    @app.post("/api/row")
-    def row():
-        j = request.get_json(force=True)
+    @app.post("/api/sync/row")
+    def sync_row():
+        j = request.get_json(force=True, silent=True) or {}
         con = store.connect()
         try:
             rid = int(j["id"])
@@ -127,8 +159,16 @@ def create_app() -> Flask:
         con.commit()
         return jsonify(ok=True)
 
-    @app.post("/api/push")
-    def push():
+    @app.post("/api/sync/include")
+    def sync_include():
+        j = request.get_json(force=True, silent=True) or {}
+        con = store.connect()
+        con.execute("UPDATE staging SET include=?", (1 if j.get("all") else 0,))
+        con.commit()
+        return jsonify(ok=True)
+
+    @app.post("/api/sync/push")
+    def sync_push():
         con = store.connect()
         s = store.load_settings()
         todo = rows(con, only_included=True)
@@ -146,9 +186,9 @@ def create_app() -> Flask:
         store.audit(con, "push", f"{len(todo)} rows -> ins {res['inserted']} upd {res['updated']} skip {res['skipped']}")
         return jsonify(ok=True, **res)
 
-    @app.post("/api/settings")
-    def settings():
-        j = request.get_json(force=True)
+    @app.post("/api/sync/settings")
+    def sync_settings():
+        j = request.get_json(force=True, silent=True) or {}
         s = store.load_settings()
         if j.get("push_url"):
             if not j["push_url"].startswith("https://"):
@@ -159,9 +199,9 @@ def create_app() -> Flask:
         store.save_settings(s)
         return jsonify(ok=True)
 
-    @app.post("/api/mapping")
-    def mapping():
-        j = request.get_json(force=True)
+    @app.post("/api/sync/mapping")
+    def sync_mapping():
+        j = request.get_json(force=True, silent=True) or {}
         name = (j.get("name") or "").strip()[:60]
         if not name:
             return jsonify(ok=False, error="Supplier name required"), 400
@@ -176,13 +216,13 @@ def create_app() -> Flask:
         store.audit(con, "mapping", name)
         return jsonify(ok=True)
 
-    # ---- hidden super-admin (Ctrl+Shift+Alt+S in the page) ----
-    @app.get("/api/admin/audit")
+    # ---- hidden super-admin (Ctrl+Shift+Alt+S on the Import page) ----
+    @app.get("/api/sync/admin/audit")
     def admin_audit():
         con = store.connect()
         return jsonify(rows=[dict(r) for r in con.execute("SELECT * FROM audit ORDER BY id DESC LIMIT 200")])
 
-    @app.post("/api/admin/selftest")
+    @app.post("/api/sync/admin/selftest")
     def selftest():
         import openpyxl
         wb = openpyxl.Workbook()
@@ -194,13 +234,15 @@ def create_app() -> Flask:
         wb.save(buf)
         with tempfile.TemporaryDirectory() as td:
             p = os.path.join(td, "t.xlsx")
-            open(p, "wb").write(buf.getvalue())
+            with open(p, "wb") as fh:
+                fh.write(buf.getvalue())
             items = parsers.parse_excel(p, store.SEED_MAPPINGS["Tenda"])
         checks = {
             "parsed 2 items": len(items) == 2,
-            "vizmin ignored (cost is dealer)": items and items[0]["cost"] == 1000.0,
+            "vizmin ignored (cost is dealer)": bool(items) and items[0]["cost"] == 1000.0,
             "money 'P 500'": len(items) == 2 and items[1]["cost"] == 500.0,
             "markup 15% round-5": pricing.apply_markup(1000, "percent", 15, 5) == 1150.0,
+            "VAT-aware margin": pricing.apply_margin_vat(1120, 25, 0, 12, True, True) == 1400.0,
             "flag above SRP": "above_srp" in pricing.flag_item(1400, 1000, 1300),
         }
         return jsonify(ok=all(checks.values()), checks=checks)
@@ -211,8 +253,10 @@ def create_app() -> Flask:
 def main():
     import webbrowser
     app = create_app()
-    webbrowser.open("http://127.0.0.1:5057/")
-    app.run(host="127.0.0.1", port=5057, debug=False)
+    print(f"\n  PriceFlow + PriceSync  ->  http://127.0.0.1:{PORT}   (close this window to stop)")
+    print(f"  Pricing settings file: {priceflow.CONFIG_FILE}\n")
+    webbrowser.open(f"http://127.0.0.1:{PORT}/")
+    app.run(host="127.0.0.1", port=PORT, debug=False)
 
 
 if __name__ == "__main__":

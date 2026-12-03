@@ -8,7 +8,8 @@ def round_price(value: float, step: int) -> float:
     if step and step > 0:
         # round UP to the next step so a markup is never silently reduced
         import math
-        return float(math.ceil(value / step) * step)
+        # round(.., 6) first: 1400.0000000000002 must not jump to the next step
+        return float(math.ceil(round(value / step, 6)) * step)
     return round(value, 2)
 
 
@@ -35,3 +36,17 @@ def flag_item(price: float, cost: float, srp: float | None) -> list[str]:
     if price <= 0:
         flags.append("zero_price")
     return flags
+
+
+def apply_margin_vat(cost: float, margin_pct: float, step: int, vat_rate: float,
+                     cost_incl: bool, price_incl: bool) -> float:
+    """PriceFlow's engine: strip VAT from the cost if it includes it, apply the
+    margin on the net cost, add VAT back if prices are VAT-inclusive. Same math
+    as priceflow.Pricing (net_cost / gross_price), kept pure here for testing."""
+    if cost is None or cost < 0 or margin_pct < -100:
+        raise ValueError("invalid cost or margin")
+    f = 1.0 + vat_rate / 100.0
+    net_cost = cost / f if cost_incl else cost
+    net_price = net_cost * (1 + margin_pct / 100.0)
+    gross = net_price * f if price_incl else net_price
+    return round_price(gross, step)

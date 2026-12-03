@@ -1,0 +1,134 @@
+"""The 'Import price file' page, drawn inside the PriceFlow shell (same sidebar/CSS)."""
+
+SYNC_HTML = """
+<div class="head">
+  <h1>Import price file</h1>
+  <p>Drop a supplier price file, set the margin, review, then push to the website.
+     Nothing reaches the store until you press Push.</p>
+</div>
+<div id="msg"></div>
+
+<div class="panel"><h2>1. Supplier file</h2>
+  <div class="toolbar">
+    <div class="field" style="min-width:210px"><label for="supplier">Supplier</label><select id="supplier"></select></div>
+    <div class="field" style="flex:1;min-width:230px"><label for="file">Price file (PDF or Excel)</label>
+      <input type="file" id="file" accept=".pdf,.xlsx,.xlsm"></div>
+    <button class="btn" id="readbtn">Read file</button>
+    <button class="btn plain" id="mapbtn">Edit supplier mapping</button>
+  </div>
+  <div id="mapbox" style="display:none"></div>
+</div>
+
+<div class="panel"><h2>2. Margin<small>VAT-aware margin uses your Settings page: VAT rate, and whether costs and prices include VAT</small></h2>
+  <div class="toolbar">
+    <div class="field" style="min-width:230px"><label for="mode">Method</label><select id="mode">
+      <option value="margin">Margin on net cost (VAT-aware)</option>
+      <option value="percent">% added to cost (no VAT handling)</option>
+      <option value="fixed">Fixed peso added</option></select></div>
+    <div class="field" style="min-width:120px"><label for="amount">Amount</label>
+      <input type="number" id="amount" step="0.01"></div>
+    <div class="field" style="min-width:230px"><label for="preset">Or use a category margin</label>
+      <select id="preset"><option value="">Choose a rate...</option></select></div>
+    <div class="field" style="min-width:110px"><label for="rounding">Round up to</label><select id="rounding">
+      <option value="0">none</option><option value="1">&#8369;1</option><option value="5">&#8369;5</option><option value="10">&#8369;10</option></select></div>
+    <button class="btn ghost" id="markupbtn">Apply to all rows</button>
+  </div>
+</div>
+
+<div class="panel"><h2>3. Review <small id="count"></small></h2>
+  <div class="toolbar"><button class="btn plain" id="allon">Tick all</button>
+    <button class="btn plain" id="alloff">Untick all</button></div>
+  <div class="scroll" style="max-height:440px;overflow:auto"><table id="grid"></table></div>
+  <p style="margin:15px 0 0"><button class="btn" id="pushbtn">Push to website</button>
+    <button class="btn plain" id="setbtn">Website settings</button></p>
+  <div id="setbox" style="display:none;margin-top:14px">
+    <div class="row">
+      <div class="field" style="flex:2"><label for="push_url">Push URL (https)</label><input type="text" id="push_url"></div>
+      <div class="field"><label for="import_key">Import key</label><input type="password" id="import_key" placeholder="(unchanged)"></div>
+    </div>
+    <button class="btn ghost" id="savebtn">Save</button> <span class="tiny" id="keystate"></span>
+  </div>
+</div>
+
+<div class="panel" id="admin" style="display:none;border:2px dashed #B91C1C">
+  <h2>Super admin<small>Ctrl+Shift+Alt+S to hide</small></h2>
+  <button class="btn ghost" id="selftest">Run self-test</button>
+  <button class="btn plain" id="audit">Show audit log</button>
+  <pre id="adminout" style="max-height:260px;overflow:auto;font-size:12.5px"></pre>
+</div>
+"""
+
+SYNC_JS = """
+<script>
+const $=id=>document.getElementById(id);
+let S=null;
+function say(t,ok){const m=$('msg');m.innerHTML=t?`<div class="msg ${ok?'ok':'err'}">${esc(t)}</div>`:'';}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function show(id,on){$(id).style.display=on?'':'none';}
+function flip(id){show(id,getComputedStyle($(id)).display==='none');}
+async function api(url,body,form){
+  const o={method:body||form?'POST':'GET'};
+  if(form)o.body=form;else if(body){o.headers={'Content-Type':'application/json'};o.body=JSON.stringify(body);}
+  const r=await fetch(url,o);let j={};try{j=await r.json();}catch(e){}j._status=r.status;return j;}
+
+async function load(){
+  S=await api('/api/sync/state');
+  const keep=$('supplier').value;
+  $('supplier').innerHTML=Object.keys(S.mappings).map(n=>`<option>${esc(n)}</option>`).join('');
+  if(S.mappings[keep])$('supplier').value=keep;
+  $('preset').innerHTML='<option value="">Choose a rate...</option>'+S.presets.map(
+    p=>`<option value="${p[1]}">${esc(p[0])} - ${p[1]}%</option>`).join('');
+  $('mode').value=S.settings.markup_mode;$('amount').value=S.settings.markup_amount;
+  $('rounding').value=S.settings.rounding;$('push_url').value=S.settings.push_url;
+  $('keystate').textContent=S.settings.import_key_set?'Key saved.':'Key NOT set yet.';
+  const lab={above_srp:'above SRP',below_cost:'below cost',zero_price:'zero'};
+  $('count').textContent=S.rows.length?`(${S.rows.filter(r=>r.include).length} of ${S.rows.length} ticked)`:'';
+  $('grid').innerHTML='<tr><th></th><th>Model</th><th>Description</th><th>Category</th><th class="n">Cost</th><th class="n">SRP</th><th class="n">Price</th><th>Flags</th></tr>'+
+  (S.rows.length?S.rows.map(r=>`<tr style="${r.include?'':'opacity:.45'}"><td><input type="checkbox" ${r.include?'checked':''} data-inc="${r.id}"></td>
+    <td>${esc(r.model)}</td><td>${esc(r.description)}</td><td>${esc(r.category)}</td>
+    <td class="n">${r.cost.toFixed(2)}</td><td class="n">${r.srp==null?'':r.srp.toFixed(2)}</td>
+    <td class="n"><input type="number" step="0.01" style="width:96px" value="${r.price}" data-price="${r.id}"></td>
+    <td class="neg">${r.flags.map(f=>lab[f]).join(', ')}</td></tr>`).join('')
+   :'<tr><td colspan="8" class="tiny" style="padding:18px 8px">Nothing loaded yet. Choose a file and press Read file.</td></tr>');
+  $('grid').querySelectorAll('[data-inc]').forEach(el=>el.onchange=async e=>{await api('/api/sync/row',{id:+el.dataset.inc,include:el.checked});load();});
+  $('grid').querySelectorAll('[data-price]').forEach(el=>el.onchange=async e=>{await api('/api/sync/row',{id:+el.dataset.price,price:el.value});load();});
+  buildMap();
+}
+function buildMap(){
+  const n=$('supplier').value,m=S.mappings[n]||{aliases:{}};
+  const f=['model','description','cost','srp','category'];
+  $('mapbox').innerHTML=`<div class="row"><div class="field"><label>Supplier name</label><input type="text" id="mp_name" value="${esc(n)}"></div>
+    <div class="field"><label>Default category</label><input type="text" id="mp_cat" value="${esc(m.default_category||'')}"></div></div>`+
+    f.map(k=>`<div class="field"><label>${k} (header names in the file, comma separated)</label><input type="text" id="mp_${k}" value="${esc((m.aliases[k]||[]).join(', '))}"></div>`).join('')+
+    '<button class="btn ghost" id="mapsave">Save mapping</button> <span class="tiny">Change the name to add a new supplier. Vizmin columns are always ignored.</span>';
+  $('mapsave').onclick=async()=>{const al={};f.forEach(k=>al[k]=$('mp_'+k).value);
+    const j=await api('/api/sync/mapping',{name:$('mp_name').value,default_category:$('mp_cat').value,aliases:al});
+    j.ok?(say('Mapping saved.',1),load()):say(j.error,0);};
+}
+$('supplier').onchange=()=>S&&buildMap();
+$('mapbtn').onclick=()=>flip('mapbox');
+$('setbtn').onclick=()=>flip('setbox');
+$('preset').onchange=()=>{if($('preset').value){$('mode').value='margin';$('amount').value=$('preset').value;}};
+$('readbtn').onclick=async()=>{const f=$('file').files[0];if(!f)return say('Choose a file first.',0);
+  const fd=new FormData();fd.append('file',f);fd.append('supplier',$('supplier').value);
+  $('readbtn').disabled=true;const j=await api('/api/sync/parse',null,fd);$('readbtn').disabled=false;
+  j.ok?(say(`${j.count} items read. Review below, then push.`,1),load()):say(j.error,0);};
+$('markupbtn').onclick=async()=>{const j=await api('/api/sync/markup',{mode:$('mode').value,amount:$('amount').value,rounding:$('rounding').value});
+  j.ok?(say('Margin applied.',1),load()):say(j.error,0);};
+$('allon').onclick=async()=>{await api('/api/sync/include',{all:true});load();};
+$('alloff').onclick=async()=>{await api('/api/sync/include',{all:false});load();};
+$('savebtn').onclick=async()=>{const j=await api('/api/sync/settings',{push_url:$('push_url').value,import_key:$('import_key').value});
+  $('import_key').value='';j.ok?(say('Website settings saved.',1),load()):say(j.error,0);};
+async function doPush(force){
+  const n=S.rows.filter(r=>r.include).length;
+  if(!force&&!confirm(`Push ${n} item(s) to the LIVE website? Price and cost of matching products will be overwritten; new models are added with stock 0.`))return;
+  $('pushbtn').disabled=true;const j=await api('/api/sync/push',{force});$('pushbtn').disabled=false;
+  if(j.needs_confirm){if(confirm(j.error+'\\nPush anyway?'))return doPush(true);return;}
+  j.ok?say(`Done. Updated ${j.updated}, new ${j.inserted}, skipped ${j.skipped}.`+(j.errors.length?' Notes: '+j.errors.slice(0,3).join(' | '):''),1):say(j.error,0);}
+$('pushbtn').onclick=()=>doPush(false);
+document.addEventListener('keydown',e=>{if(e.ctrlKey&&e.shiftKey&&e.altKey&&e.code==='KeyS'){e.preventDefault();flip('admin');}});
+$('selftest').onclick=async()=>{const j=await api('/api/sync/admin/selftest',{});$('adminout').textContent=(j.ok?'ALL PASS\\n':'FAILED\\n')+JSON.stringify(j.checks,null,1);};
+$('audit').onclick=async()=>{const j=await api('/api/sync/admin/audit');$('adminout').textContent=j.rows.map(r=>`${r.ts}  ${r.action}  ${r.detail}`).join('\\n');};
+load();
+</script>
+"""

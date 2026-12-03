@@ -1,30 +1,39 @@
 # infinitypc-pricesync
 
-Drop a supplier price file (PDF or Excel), review the markup, push to the
-Infinity PC store (aeoph.com/infinitypc). Runs on your PC only (127.0.0.1:5057).
+One local app for the Infinity PC pricing desk (PriceFlow) plus the supplier
+price-file importer (PriceSync). Runs on your PC only, at http://127.0.0.1:5057.
 
-## Flow
-1. Pick the supplier, choose the file (native file picker), **Read file**.
-2. Set markup (% on cost or fixed peso, round up to 1/5/10), **Apply to all rows**.
-3. Review and edit prices / untick rows, **Push to website**.
+Start it: double-click **start.bat** (first run builds a private `.venv`, installs
+packages, opens the browser).
 
-The push calls the existing `?ipc_import=1` endpoint of `admin-inventory.php`
-(repo `aeoph-fb`) with the `X-Import-Key` header. Existing products (matched by
-SKU, then name) get new price and cost only; unknown models are added with stock 0.
+## Pages (sidebar)
+Quote, Supplier check, Build a set, **Import price file**, Products, Margins &
+services, Settings. The first time, PriceFlow shows its VAT setup wizard.
+
+## Procedure: supplier price file to website
+1. **Settings** (PriceFlow): confirm VAT rate and whether your costs and selling prices include VAT. The margin math follows this.
+2. **Import price file > Website settings**: paste the import key once, press Save (the push URL is already filled in).
+3. Choose the **Supplier**, choose the price file (PDF or Excel), press **Read file**.
+   Wrong or empty result? Press **Edit supplier mapping** and fix the header names.
+4. Set the margin: pick a category rate or type your own, choose rounding, **Apply to all rows**.
+5. Review. Untick rows you do not want, edit any price by hand. Flags show above-SRP and below-cost rows.
+6. **First time with a new supplier:** press **Untick all**, tick one or two rows, push, and check them in the admin page. Then push the rest.
+7. **Push to website.** Matching products (SKU, then name) get new price and cost only; unknown models are added with stock 0. aeoph.com/infinitypc/ shows them after the normal sync.
 
 ## Rules built in
-- Vizmin columns are never read.
-- Cost = Dealer Price. Rows without a model or with cost <= 0 are dropped; duplicate models keep the first.
-- Push is blocked (with a confirm) for zero price or price below cost; flags show above-SRP rows.
-- Import key lives in `data/settings.json` (git-ignored, never sent back to the browser); push URL must be https.
-- Hidden super-admin panel: **Ctrl+Shift+Alt+S** (self-test, audit log).
+- Vizmin columns are never read. Cost = Dealer Price.
+- Rows without a model or with cost <= 0 are dropped; duplicate models keep the first.
+- Push asks for confirmation if any price is zero or below cost.
+- The import key lives in `data/settings.json` (git-ignored), is never sent back to the browser, and push URL must be https.
+- Whole app: only answers to 127.0.0.1/localhost, and refuses cross-site POSTs (protects Publish and Settings too).
+- Hidden super-admin on the Import page: **Ctrl+Shift+Alt+S** (self-test, audit log).
+
+## Files
+- `pricesync/priceflow.py` your PriceFlow v1.0 (settings in `~/.bynai_priceflow.json`), unchanged except the sidebar link and the removed standalone launcher
+- `pricesync/app.py`, `parsers.py`, `pricing.py`, `pusher.py`, `store.py`, `syncpage.py` the importer
+- `data/` local SQLite (suppliers, staging, audit log), git-ignored
 
 ## Not supported yet
 Grid/matrix pricelists (e.g. IIDC CPU+Motherboard bundles) and scanned image PDFs.
-
-## Run (Windows)
-Double-click **start.bat**. First run creates a private `.venv`, installs the
-packages, and opens the app; later runs start immediately. Packages are only
-reinstalled when `requirements.txt` changes. Other Python apps are never touched.
 
 Developers: `pip install -r requirements-dev.txt` then `python -m pytest`.
