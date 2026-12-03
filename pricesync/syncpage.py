@@ -100,9 +100,9 @@ function buildMap(){
   const f=['model','description','cost','srp','category'];
   $('mapbox').innerHTML=`<div class="row"><div class="field"><label>Supplier name</label><input type="text" id="mp_name" value="${esc(n)}"></div>
     <div class="field"><label>Default category</label><input type="text" id="mp_cat" value="${esc(m.default_category||'')}"></div>
-    <div class="field"><label>Does this supplier charge VAT (VAT invoice)?</label><select id="mp_vat">
-      <option value="">Follow Settings</option><option value="yes"${m.cost_includes_vat===true?' selected':''}>Yes, VAT-registered</option>
-      <option value="no"${m.cost_includes_vat===false?' selected':''}>No, non-VAT</option></select></div></div>`+
+    <div class="field"><label>Is the cost in the file ALREADY including the 12% VAT?</label><select id="mp_vat">
+      <option value="">Follow Settings</option><option value="yes"${m.cost_includes_vat===true?' selected':''}>Yes, already includes VAT (nothing more to add)</option>
+      <option value="no"${m.cost_includes_vat===false?' selected':''}>No, VAT is added on top at invoice (e.g. Dealer Price)</option></select></div></div>`+
     f.map(k=>`<div class="field"><label>${k} (header names in the file, comma separated)</label><input type="text" id="mp_${k}" value="${esc((m.aliases[k]||[]).join(', '))}"></div>`).join('')+
     '<button class="btn ghost" id="mapsave">Save mapping</button> <span class="tiny">Change the name to add a new supplier. Vizmin columns are always ignored.</span>';
   $('mapsave').onclick=async()=>{const al={};f.forEach(k=>al[k]=$('mp_'+k).value);
