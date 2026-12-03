@@ -213,3 +213,13 @@ def test_login_page_answer_gives_clear_message_not_json_error(client, tmp_path, 
     monkeypatch.setattr(pusher.requests, "post", lambda *a, **k: R())
     j = client.post("/api/sync/push", json={}).get_json()
     assert "did not answer with JSON" in j["error"] and "Expecting value" not in j["error"]
+
+
+def test_new_supplier_can_be_added_and_page_has_button(client):
+    client.post("/setup", data={"skip": "1"})
+    assert b"+ Add new supplier" in client.get("/sync").data
+    r = client.post("/api/sync/mapping", json={"name": "Hikvision", "default_category": "CCTV",
+        "cost_includes_vat": "no", "aliases": {"model": "model", "cost": "dealer price", "description": "", "srp": "", "category": ""}})
+    assert r.get_json()["ok"]
+    st = client.get("/api/sync/state").get_json()
+    assert st["mappings"]["Hikvision"]["cost_includes_vat"] is False

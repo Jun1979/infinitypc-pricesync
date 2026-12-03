@@ -15,6 +15,7 @@ SYNC_HTML = """
       <input type="file" id="file" accept=".pdf,.xlsx,.xlsm"></div>
     <button class="btn" id="readbtn">Read file</button>
     <button class="btn plain" id="mapbtn">Edit supplier mapping</button>
+    <button class="btn ghost" id="addsup">+ Add new supplier</button>
   </div>
   <div id="mapbox" style="display:none"></div>
 </div>
@@ -74,7 +75,7 @@ async function api(url,body,form){
 
 async function load(){
   S=await api('/api/sync/state');
-  const keep=$('supplier').value;
+  const keep=window._sel||$('supplier').value;window._sel=null;
   $('supplier').innerHTML=Object.keys(S.mappings).map(n=>`<option>${esc(n)}</option>`).join('');
   if(S.mappings[keep])$('supplier').value=keep;
   $('preset').innerHTML='<option value="">Choose a rate...</option>'+S.presets.map(
@@ -95,8 +96,10 @@ async function load(){
   $('grid').querySelectorAll('[data-price]').forEach(el=>el.onchange=async e=>{await api('/api/sync/row',{id:+el.dataset.price,price:el.value});load();});
   buildMap();
 }
-function buildMap(){
-  const n=$('supplier').value,m=S.mappings[n]||{aliases:{}};
+function buildMap(isNew){
+  const n=isNew?'':$('supplier').value,
+    m=isNew?{aliases:{model:['model','item','part no','sku'],description:['description','item description'],
+      cost:['dealer price','dealer','dp'],srp:['srp','retail'],category:[]}}:(S.mappings[n]||{aliases:{}});
   const f=['model','description','cost','srp','category'];
   $('mapbox').innerHTML=`<div class="row"><div class="field"><label>Supplier name</label><input type="text" id="mp_name" value="${esc(n)}"></div>
     <div class="field"><label>Default category</label><input type="text" id="mp_cat" value="${esc(m.default_category||'')}"></div>
@@ -104,13 +107,15 @@ function buildMap(){
       <option value="">Follow Settings</option><option value="yes"${m.cost_includes_vat===true?' selected':''}>Yes, already includes VAT (nothing more to add)</option>
       <option value="no"${m.cost_includes_vat===false?' selected':''}>No, VAT is added on top at invoice (e.g. Dealer Price)</option></select></div></div>`+
     f.map(k=>`<div class="field"><label>${k} (header names in the file, comma separated)</label><input type="text" id="mp_${k}" value="${esc((m.aliases[k]||[]).join(', '))}"></div>`).join('')+
-    '<button class="btn ghost" id="mapsave">Save mapping</button> <span class="tiny">Change the name to add a new supplier. Vizmin columns are always ignored.</span>';
+    '<button class="btn ghost" id="mapsave">Save mapping</button> <span class="tiny">'+(isNew?'Type the new supplier name, check the header names, then save.':'Change the name and save to copy this as a new supplier.')+' Vizmin columns are always ignored.</span>';
+  if(isNew){$('mapbox').style.display='block';$('mp_name').focus();}
   $('mapsave').onclick=async()=>{const al={};f.forEach(k=>al[k]=$('mp_'+k).value);
     const j=await api('/api/sync/mapping',{name:$('mp_name').value,default_category:$('mp_cat').value,cost_includes_vat:$('mp_vat').value,aliases:al});
-    j.ok?(say('Mapping saved.',1),load()):say(j.error,0);};
+    j.ok?(say('Mapping saved.',1),window._sel=$('mp_name').value.trim().slice(0,60),load()):say(j.error,0);};
 }
 $('supplier').onchange=()=>S&&buildMap();
 $('mapbtn').onclick=()=>flip('mapbox');
+$('addsup').onclick=()=>buildMap(true);
 $('setbtn').onclick=()=>flip('setbox');
 $('preset').onchange=()=>{if($('preset').value){$('mode').value='margin';$('amount').value=$('preset').value;}};
 $('readbtn').onclick=async()=>{const f=$('file').files[0];if(!f)return say('Choose a file first.',0);
