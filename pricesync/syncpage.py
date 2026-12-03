@@ -73,6 +73,15 @@ async function api(url,body,form){
   if(form)o.body=form;else if(body){o.headers={'Content-Type':'application/json'};o.body=JSON.stringify(body);}
   const r=await fetch(url,o);let j={};try{j=await r.json();}catch(e){}j._status=r.status;return j;}
 
+let SORT={k:'category',d:1};
+function sortedRows(){
+  const num=['cost','srp','price'].includes(SORT.k),cmp=(a,b)=>String(a??'').localeCompare(String(b??''),undefined,{numeric:true,sensitivity:'base'});
+  return S.rows.slice().sort((a,b)=>{
+    let c=num?((a[SORT.k]??-1)-(b[SORT.k]??-1)):cmp(a[SORT.k],b[SORT.k]);
+    if(!c&&SORT.k!=='category')c=cmp(a.category,b.category);
+    if(!c)c=cmp(a.model,b.model);
+    return c*SORT.d;});
+}
 async function load(){
   S=await api('/api/sync/state');
   const keep=window._sel||$('supplier').value;window._sel=null;
@@ -85,13 +94,18 @@ async function load(){
   $('keystate').textContent=S.settings.import_key_set?'Key saved.':'Key NOT set yet.';
   const lab={above_srp:'above SRP',below_cost:'below cost',zero_price:'zero'};
   $('count').textContent=S.rows.length?`(${S.rows.filter(r=>r.include).length} of ${S.rows.length} ticked)`:'';
-  $('grid').innerHTML='<tr><th></th><th>Model</th><th>Description</th><th>Category</th><th class="n">Cost</th><th class="n">SRP</th><th class="n">Price</th><th>Flags</th></tr>'+
-  (S.rows.length?S.rows.map(r=>`<tr style="${r.include?'':'opacity:.45'}"><td><input type="checkbox" ${r.include?'checked':''} data-inc="${r.id}"></td>
+  const cols=[['model','Model'],['description','Description'],['category','Category'],['cost','Cost','n'],['srp','SRP','n'],['price','Price','n']];
+  const arrow=k=>SORT.k===k?(SORT.d>0?' ▲':' ▼'):'';
+  const rowsView=sortedRows();
+  $('grid').innerHTML='<tr><th></th>'+cols.map(c=>`<th class="${c[2]||''}" data-sort="${c[0]}" style="cursor:pointer" title="Click to sort">${c[1]}${arrow(c[0])}</th>`).join('')+'<th>Flags</th></tr>'+
+  (S.rows.length?rowsView.map(r=>`<tr style="${r.include?'':'opacity:.45'}"><td><input type="checkbox" ${r.include?'checked':''} data-inc="${r.id}"></td>
     <td>${esc(r.model)}</td><td>${esc(r.description)}</td><td>${esc(r.category)}</td>
     <td class="n">${r.cost.toFixed(2)}</td><td class="n">${r.srp==null?'':r.srp.toFixed(2)}</td>
     <td class="n"><input type="number" step="0.01" style="width:96px" value="${r.price}" data-price="${r.id}"></td>
     <td class="neg">${r.flags.map(f=>lab[f]).join(', ')}</td></tr>`).join('')
    :'<tr><td colspan="8" class="tiny" style="padding:18px 8px">Nothing loaded yet. Choose a file and press Read file.</td></tr>');
+  $('grid').querySelectorAll('[data-sort]').forEach(th=>th.onclick=()=>{
+    const k=th.dataset.sort;SORT=SORT.k===k?{k,d:-SORT.d}:{k,d:1};load();});
   $('grid').querySelectorAll('[data-inc]').forEach(el=>el.onchange=async e=>{await api('/api/sync/row',{id:+el.dataset.inc,include:el.checked});load();});
   $('grid').querySelectorAll('[data-price]').forEach(el=>el.onchange=async e=>{await api('/api/sync/row',{id:+el.dataset.price,price:el.value});load();});
   buildMap();
@@ -142,7 +156,7 @@ async function doPush(force){
   if(!force&&!confirm(`Push ${n} item(s) to the LIVE website? Price and cost of matching products will be overwritten; new models are added with stock 0.`))return;
   $('pushbtn').disabled=true;const j=await api('/api/sync/push',{force});$('pushbtn').disabled=false;
   if(j.needs_confirm){if(confirm(j.error+'\\nPush anyway?'))return doPush(true);return;}
-  j.ok?say(`Done. Updated ${j.updated}, unchanged ${j.unchanged}, new ${j.inserted}, skipped ${j.skipped}.`+newList(j)+catList(j)+
+  j.ok?say(`Done. Updated ${j.updated}, unchanged ${j.unchanged}, new ${j.inserted}, skipped ${j.skipped}. Descriptions filled: ${j.described}.`+newList(j)+catList(j)+
           (j.backups&&j.backups.length?' Backup: '+j.backups[0]+'.':'')+(j.errors.length?' Notes: '+j.errors.slice(0,3).join(' | '):''),1):say(j.error,0);}
 $('pushbtn').onclick=()=>doPush(false);
 document.addEventListener('keydown',e=>{if(e.ctrlKey&&e.shiftKey&&e.altKey&&e.code==='KeyS'){e.preventDefault();flip('admin');}});

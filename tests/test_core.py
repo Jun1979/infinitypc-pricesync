@@ -238,3 +238,13 @@ def test_excel_tab_names_become_categories(tmp_path):
     assert got == {"M1": "IP Cam", "M2": "NVR", "M3": "PAGING SYSTEM"}
     m2 = dict(m, category_from_sheet=False, default_category="CCTV")
     assert {i["category"] for i in parsers.parse_excel(str(p), m2)} == {"CCTV"}
+
+
+def test_description_is_cleaned_and_sent():
+    from pricesync import pusher
+    d = pusher.clean_description("4ch AcuSense\n  4K   NVR\r\n\n1HDD")
+    assert d == "4ch AcuSense; 4K NVR; 1HDD"
+    assert len(pusher.clean_description("x" * 999)) == 300
+    p = pusher.build_payload([{"model": "A", "category": "NVR", "cost": 1, "price": 2, "srp": None,
+                               "description": "Hello\nworld"}])
+    assert p[0]["description"] == "Hello; world"
