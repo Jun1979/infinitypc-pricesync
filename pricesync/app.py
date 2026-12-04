@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 
 from flask import jsonify, request
 
-from . import enrich, parsers, priceflow, pricing, pusher, store
+from . import backup, enrich, parsers, priceflow, pricing, pusher, store
 from .syncpage import SYNC_HTML, SYNC_JS
 
 PORT = 5057
@@ -245,6 +245,43 @@ def create_app():
         store.save_settings(s)
         return jsonify(ok=True)
 
+    # ---- backup to a folder (Google Drive for desktop) / restore on another PC ----
+    @app.get("/api/sync/backup/state")
+    def backup_state():
+        return jsonify(ok=True, **backup.state())
+
+    @app.post("/api/sync/backup/browse")
+    def backup_browse():
+        return jsonify(ok=True, dir=backup.pick_folder())
+
+    @app.post("/api/sync/backup/config")
+    def backup_config():
+        j = request.get_json(force=True, silent=True) or {}
+        loc = backup.load_local()
+        if "dir" in j:
+            try:
+                loc["dir"] = str(backup.check_dir(str(j["dir"]))) if str(j["dir"]).strip() else ""
+            except ValueError as e:
+                return jsonify(ok=False, error=str(e)), 400
+        if "auto" in j:
+            loc["auto"] = bool(j["auto"]) and bool(loc["dir"])
+        backup.save_local(loc)
+        return jsonify(ok=True)
+
+    @app.post("/api/sync/backup/now")
+    def backup_now():
+        j = request.get_json(force=True, silent=True) or {}
+        r = backup.backup_now(bool(j.get("force")))
+        return jsonify(r), (200 if r["ok"] else (409 if r.get("conflict") else 400))
+
+    @app.post("/api/sync/backup/restore")
+    def backup_restore():
+        j = request.get_json(force=True, silent=True) or {}
+        r = backup.restore(str(j.get("file") or ""))
+        if r["ok"]:
+            con = store.connect(); store.audit(con, "restore", f"from {r['from']} {r['time']}"); con.close()
+        return jsonify(r), (200 if r["ok"] else 400)
+
     @app.get("/api/sync/img/<name>")
     def sync_img(name):
         from flask import send_from_directory, abort
@@ -303,6 +340,7 @@ def create_app():
         }
         return jsonify(ok=all(checks.values()), checks=checks)
 
+    backup.start_scheduler()
     return app
 
 

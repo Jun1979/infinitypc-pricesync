@@ -42,7 +42,24 @@ SYNC_HTML = """
   <div class="scroll" style="max-height:440px;overflow:auto"><table id="grid"></table></div>
   <p style="margin:15px 0 0"><button class="btn ghost" id="checkbtn">Check first (no changes)</button>
     <button class="btn" id="pushbtn">Push to website</button>
-    <button class="btn plain" id="setbtn">Website settings</button></p>
+    <button class="btn plain" id="setbtn">Website settings</button>
+    <button class="btn plain" id="bkbtn">Backup / Restore</button></p>
+  <div id="bkbox" style="display:none;margin-top:14px;padding:14px;border:1px solid #cbd5d1;border-radius:10px">
+    <strong>Backup to Google Drive (or any folder)</strong>
+    <p class="tiny">Install Google Drive for desktop (Mirror files), then choose a folder inside it. Your suppliers, mappings and website settings
+      (including the import key) are copied there every hour. On another PC, choose the same folder and press Restore.
+      Use only one PC at a time. Do not share this folder.</p>
+    <div class="row">
+      <div class="field" style="flex:3"><label for="bk_dir">Backup folder</label><input type="text" id="bk_dir" placeholder="Press Browse..."></div>
+      <div class="field" style="flex:0 0 auto;align-self:flex-end"><button class="btn ghost" id="bk_browse">Browse...</button></div>
+      <div class="field" style="flex:1"><label for="bk_auto">Auto backup</label><select id="bk_auto"><option value="1">Every hour</option><option value="0">Off</option></select></div>
+    </div>
+    <button class="btn ghost" id="bk_save">Save folder</button>
+    <button class="btn" id="bk_now">Back up now</button>
+    <button class="btn plain" id="bk_restore">Restore from this folder</button>
+    <select id="bk_hist" style="margin-left:8px"><option value="">Latest backup</option></select>
+    <div class="tiny" id="bk_state" style="margin-top:10px"></div>
+  </div>
   <div id="setbox" style="display:none;margin-top:14px">
     <div class="row">
       <div class="field" style="flex:2"><label for="push_url">Push URL (https)</label><input type="text" id="push_url"></div>
@@ -175,6 +192,31 @@ $('pushbtn').onclick=()=>doPush(false);
 document.addEventListener('keydown',e=>{if(e.ctrlKey&&e.shiftKey&&e.altKey&&e.code==='KeyS'){e.preventDefault();flip('admin');}});
 $('selftest').onclick=async()=>{const j=await api('/api/sync/admin/selftest',{});$('adminout').textContent=(j.ok?'ALL PASS\\n':'FAILED\\n')+JSON.stringify(j.checks,null,1);};
 $('audit').onclick=async()=>{const j=await api('/api/sync/admin/audit');$('adminout').textContent=j.rows.map(r=>`${r.ts}  ${r.action}  ${r.detail}`).join('\\n');};
+async function bkLoad(){
+  const j=await api('/api/sync/backup/state');if(!j.ok)return;
+  if(document.activeElement!==$('bk_dir'))$('bk_dir').value=j.dir||'';
+  $('bk_auto').value=(j.dir&&!j.auto)?'0':'1';
+  $('bk_hist').innerHTML='<option value="">Latest backup</option>'+j.history.map(h=>`<option value="${esc(h.file)}">${esc(h.time)} - ${esc(h.machine)}</option>`).join('');
+  let t=j.last_ok?'Last backup from this PC: '+j.last_ok+'. ':'No backup made from this PC yet. ';
+  if(j.latest)t+='In the folder: '+j.latest.time+' from '+j.latest.machine+' ('+j.latest.suppliers+' suppliers). ';
+  if(j.conflict)t+='NOTE: this is not the backup this PC made - press Restore to load it, or Back up now to replace it. ';
+  if(j.last_error)t+='Problem: '+j.last_error;
+  $('bk_state').textContent=t;
+}
+$('bkbtn').onclick=()=>{const b=$('bkbox');b.style.display=b.style.display==='none'?'block':'none';if(b.style.display==='block')bkLoad();};
+$('bk_browse').onclick=async()=>{const j=await api('/api/sync/backup/browse',{});if(j.dir)$('bk_dir').value=j.dir;else say('No folder chosen. You can also paste the folder path.',0);};
+$('bk_save').onclick=async()=>{const j=await api('/api/sync/backup/config',{dir:$('bk_dir').value,auto:$('bk_auto').value==='1'});
+  j.ok?(say('Backup folder saved.',1),bkLoad()):say(j.error,0);};
+$('bk_now').onclick=async()=>{
+  await api('/api/sync/backup/config',{dir:$('bk_dir').value,auto:$('bk_auto').value==='1'});
+  let j=await api('/api/sync/backup/now',{});
+  if(!j.ok&&j.conflict&&confirm(j.error+'\\n\\nOverwrite the backup in the folder with the data of this PC?'))j=await api('/api/sync/backup/now',{force:true});
+  j.ok?say('Backup saved '+j.time+'.',1):say(j.error,0);bkLoad();};
+$('bk_restore').onclick=async()=>{
+  if(!confirm('Replace the suppliers, mappings and website settings on THIS PC with the backup? (A copy of the current ones is kept in the data folder.)'))return;
+  const j=await api('/api/sync/backup/restore',{file:$('bk_hist').value});
+  j.ok?(say('Restored from '+j.from+' ('+j.time+').',1),load(),bkLoad()):say(j.error,0);};
+
 load();
 </script>
 """

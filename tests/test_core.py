@@ -316,3 +316,35 @@ def test_auto_name():
     assert enrich.make_name("KVR16N11/8", "", "Kingston") == "Kingston KVR16N11/8"
     assert enrich.make_name("Hikvision HDD", "Hikvision HDD", "Hikvision") == "Hikvision HDD"
     assert len(enrich.make_name("M", "word " * 80, "B")) <= 120
+
+
+def test_backup_to_folder_and_restore_on_another_pc(client, tmp_path, monkeypatch):
+    from pricesync import backup, store as st
+    drive = tmp_path / "drive"; drive.mkdir()
+    # PC A: a supplier of mine + website key, then back up
+    client.post("/api/sync/mapping", json={"name": "Sparklink", "aliases": {"model": "model", "cost": "dp"}})
+    client.post("/api/sync/settings", json={"import_key": "KEY-A"})
+    assert client.post("/api/sync/backup/config", json={"dir": str(drive), "auto": True}).get_json()["ok"]
+    r = client.post("/api/sync/backup/now", json={})
+    assert r.status_code == 200 and (drive / backup.LATEST).exists()
+    assert list((drive / backup.HISTORY).glob("pricesync-*.zip"))
+    # PC B: brand-new empty data folder, same Drive folder
+    pcb = tmp_path / "pcb"; pcb.mkdir()
+    monkeypatch.setattr(st, "DATA_DIR", pcb)
+    monkeypatch.setattr(backup.priceflow, "CONFIG_FILE", str(pcb / "pf.json"))
+    monkeypatch.setattr(backup, "machine", lambda: "PC-B")
+    con = st.connect(); assert not con.execute("SELECT 1 FROM mappings WHERE name='Sparklink'").fetchone(); con.close()
+    backup.save_local({"dir": str(drive), "auto": True, "last_ok": "", "last_error": "", "last_stamp": ""})
+    # an empty PC must NOT overwrite the good backup on its own
+    r = backup.backup_now(False)
+    assert not r["ok"] and r["conflict"]
+    # restore brings the supplier and the key back
+    assert backup.restore("")["ok"]
+    con = st.connect(); assert con.execute("SELECT 1 FROM mappings WHERE name='Sparklink'").fetchone(); con.close()
+    assert st.load_settings()["import_key"] == "KEY-A"
+    assert list(pcb.glob("before-restore-*.zip"))
+    # now PC B owns the latest backup, so it may back up again without a prompt
+    assert backup.backup_now(False)["ok"]
+    # bad names are refused
+    assert not backup.restore("../../x.zip")["ok"]
+    assert not client.post("/api/sync/backup/config", json={"dir": str(tmp_path / "nope")}).get_json()["ok"]

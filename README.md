@@ -54,3 +54,11 @@ For Excel files the app also reads the extra columns as **specs** (e.g. `Lens (m
 Website settings (default *Order Basis*, so they show in the shop at 0 stock). Existing products are never overwritten:
 description, tags and spec lines are only filled where empty, and a picture is only added when there is none.
 Pictures are uploaded in small batches after the prices are saved. Needs the updated `admin-inventory.php` on the server.
+
+
+## Backup to Google Drive / moving to another PC
+PriceSync keeps its data (suppliers, mappings, website settings incl. the import key) in the local `data` folder.
+Install Google Drive for desktop (Mirror files), open **Import price file > Backup / Restore**, press **Browse** and pick a folder
+inside Google Drive. The app copies your data there every hour (`pricesync-latest.zip` + one daily copy in `history`, last 14 kept).
+On another PC choose the same folder and press **Restore**. A PC never overwrites a newer backup made by another PC on its own.
+Use one PC at a time and do not share that folder (it holds the import key).
