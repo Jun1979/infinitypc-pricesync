@@ -65,3 +65,10 @@ Use one PC at a time and do not share that folder (it holds the import key).
 
 ## Money safety
 Prices and markups that are NaN, Infinity or below -100% are refused or flagged (never uploaded), and the upload payload is re-checked before it is sent. Tests: `tests/test_core.py`.
+
+## Price-jump guard
+After each successful push the app remembers the price it sent for every model. On the next import, any price that
+moved by 30% or more (up or down) from that remembered price is flagged "changed +X% (was Y)" in the review table, and
+**Push to website** asks for a second confirmation listing those models. This catches a supplier typo (500 read as 5,000)
+or a wrong margin before it goes live. The limit is `price_jump_pct` in `data/settings.json` (0 switches the guard off).
+Items never pushed before are not compared.

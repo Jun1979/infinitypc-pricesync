@@ -117,6 +117,7 @@ async function load(){
   $('rounding').value=S.settings.rounding;$('push_url').value=S.settings.push_url;$('new_avail').value=S.settings.new_availability??'order_basis';$('auto_name').value=S.settings.auto_name===false?'no':'yes';
   $('keystate').textContent=S.settings.import_key_set?'Key saved.':'Key NOT set yet.';
   const lab={above_srp:'above SRP',below_cost:'below cost',zero_price:'zero'};
+  const flagText=r=>r.flags.map(f=>f==='big_jump'?`changed ${r.jump_pct>0?'+':''}${r.jump_pct}% (was ${r.last_price})`:lab[f]).join(', ');
   $('count').textContent=S.rows.length?`(${S.rows.filter(r=>r.include).length} of ${S.rows.length} ticked)`:'';
   const cols=[['model','Model'],['description','Description'],['category','Category'],['cost','Cost','n'],['srp','SRP','n'],['price','Price','n']];
   const arrow=k=>SORT.k===k?(SORT.d>0?' ▲':' ▼'):'';
@@ -127,7 +128,7 @@ async function load(){
     <td class="n">${r.cost.toFixed(2)}</td><td class="n">${r.srp==null?'':r.srp.toFixed(2)}</td>
     <td class="n"><input type="number" step="0.01" style="width:96px" value="${r.price}" data-price="${r.id}"></td>
     <td class="tiny">${r.image?'🖼 ':''}${r.spec_count?r.spec_count+' specs · ':''}${r.tag_list.length} tags</td>
-    <td class="neg">${r.flags.map(f=>lab[f]).join(', ')}</td></tr>`).join('')
+    <td class="neg">${flagText(r)}</td></tr>`).join('')
    :'<tr><td colspan="9" class="tiny" style="padding:18px 8px">Nothing loaded yet. Choose a file and press Read file.</td></tr>');
   $('grid').querySelectorAll('[data-sort]').forEach(th=>th.onclick=()=>{
     const k=th.dataset.sort;SORT=SORT.k===k?{k,d:-SORT.d}:{k,d:1};load();});

@@ -88,8 +88,12 @@ def create_app():
         s = store.load_settings()
         s["import_key_set"] = bool(s.pop("import_key", ""))
         out = []
+        last = store.last_prices(con)
+        jump = float(s.get("price_jump_pct") or 0)
         for r in rows(con):
-            r["flags"] = pricing.flag_item(r["price"], r["cost"], r["srp"])
+            r["last_price"] = last.get(str(r["model"]).lower())
+            r["jump_pct"] = pricing.jump_percent(r["price"], r["last_price"])
+            r["flags"] = pricing.flag_item(r["price"], r["cost"], r["srp"], r["last_price"], jump)
             r["spec_count"] = len(json.loads(r.pop("specs") or "{}"))
             r["tag_list"] = json.loads(r.pop("tags") or "[]")
             out.append(r)
@@ -217,6 +221,12 @@ def create_app():
                            error=f"{len(bad)} item(s) are zero or below cost: {', '.join(bad[:5])}"), 409
         if not todo:
             return jsonify(ok=False, error="Nothing to push"), 400
+        last, jump = store.last_prices(con), float(s.get("price_jump_pct") or 0)
+        jumps = [r["model"] for r in todo
+                 if "big_jump" in pricing.flag_item(r["price"], r["cost"], r["srp"], last.get(str(r["model"]).lower()), jump)]
+        if jumps and not (request.get_json(silent=True) or {}).get("force"):
+            return jsonify(ok=False, needs_confirm=True,
+                           error=f"{len(jumps)} price(s) changed by {jump:g}% or more since the last push: {', '.join(jumps[:5])}"), 409
         try:
             res = pusher.push(todo, s["push_url"], s["import_key"],
                               availability=s.get("new_availability", "order_basis"),
@@ -224,6 +234,7 @@ def create_app():
         except Exception as e:
             store.audit(con, "push_failed", str(e))
             return jsonify(ok=False, error=str(e)), 502
+        store.remember_pushed(con, todo)
         store.audit(con, "push", f"{len(todo)} rows -> ins {res['inserted']} upd {res['updated']} "
                                  f"same {res['unchanged']} skip {res['skipped']}")
         return jsonify(ok=True, **res)

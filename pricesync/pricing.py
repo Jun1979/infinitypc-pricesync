@@ -31,9 +31,28 @@ def apply_markup(cost: float, mode: str, amount: float, step: int = 0) -> float:
     return round_price(raw, step)
 
 
-def flag_item(price: float, cost: float, srp: float | None) -> list[str]:
-    """Warning flags shown in the staging table."""
+DEFAULT_JUMP_PCT = 30.0
+
+
+def jump_percent(price, last_price) -> float | None:
+    """How far the new price is from the price last pushed, in percent (None when there is nothing to compare)."""
+    try:
+        if last_price is None or price is None or not math.isfinite(price) or not math.isfinite(last_price) or last_price <= 0:
+            return None
+    except TypeError:
+        return None
+    return round((price - last_price) / last_price * 100.0, 1)
+
+
+def flag_item(price: float, cost: float, srp: float | None, last_price: float | None = None,
+              jump_pct: float = DEFAULT_JUMP_PCT) -> list[str]:
+    """Warning flags shown in the staging table. big_jump = the price moved more than jump_pct percent
+    (up or down) from the price last pushed to the website: a supplier typo (1,250 read as 12,500) or a
+    wrong markup would otherwise go live silently."""
     flags: list[str] = []
+    jp = jump_percent(price, last_price)
+    if jp is not None and jump_pct > 0 and abs(jp) >= jump_pct:
+        flags.append("big_jump")
     if srp and price is not None and math.isfinite(price) and price > srp:
         flags.append("above_srp")
     if cost and price is not None and math.isfinite(price) and price < cost:
