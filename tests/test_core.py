@@ -374,3 +374,67 @@ def test_push_refuses_garbage_prices():
     for k, v in (("price", float("nan")), ("cost", float("inf")), ("price", -5.0), ("cost", "abc")):
         with pytest.raises(ValueError):
             pusher.build_payload([dict(good, **{k: v})])
+
+
+# ---- price-jump guard: a price that moved a lot since the last push needs a second look ----
+def test_jump_math_and_flag():
+    assert pricing.jump_percent(1300, 1000) == 30.0 and pricing.jump_percent(700, 1000) == -30.0
+    assert pricing.jump_percent(1000, None) is None and pricing.jump_percent(1000, 0) is None
+    assert pricing.jump_percent(float("nan"), 1000) is None and pricing.jump_percent(1000, float("inf")) is None
+    assert "big_jump" in pricing.flag_item(1300, 900, None, 1000, 30)        # +30% = at the limit
+    assert "big_jump" in pricing.flag_item(690, 500, None, 1000, 30)         # -31%
+    assert "big_jump" not in pricing.flag_item(1290, 900, None, 1000, 30)    # +29%
+    assert "big_jump" not in pricing.flag_item(12500, 900, None, None, 30)   # nothing to compare with
+    assert "big_jump" not in pricing.flag_item(2000, 900, None, 1000, 0)     # 0 = guard switched off
+    assert pricing.flag_item(1000, 500, 1200) == []                          # old 3-argument calls still work
+
+
+def _fake_site(monkeypatch):
+    from pricesync import pusher
+    class R:
+        status_code = 200; text = "{}"
+        def json(self): return {"ok": True, "inserted": 0, "updated": 2, "unchanged": 0, "skipped": 0, "errors": []}
+    monkeypatch.setattr(pusher.requests, "post", lambda *a, **k: R())
+
+
+def _stage(client, tmp_path, a, b):
+    p = _xlsx(tmp_path, ["Model", "Dealer Price"], [["A1", str(a)], ["A2", str(b)]])
+    client.post("/api/sync/parse", data={"supplier": "Tenda", "file": (open(p, "rb"), "x.xlsx")})
+    return client.get("/api/sync/state").get_json()["rows"]
+
+
+def test_big_jump_needs_confirmation_and_is_remembered(client, tmp_path, monkeypatch):
+    _push_setup(client, tmp_path); _fake_site(monkeypatch)
+    rows = _stage(client, tmp_path, 500, 600)
+    assert all(r["last_price"] is None and "big_jump" not in r["flags"] for r in rows)    # first push: nothing to compare
+    r = client.post("/api/sync/push", json={})
+    assert r.status_code == 200 and r.get_json()["ok"]
+    price_a1 = {x["model"]: x["price"] for x in rows}["A1"]
+    rows = _stage(client, tmp_path, 5000, 600)                                           # supplier typo: 500 -> 5,000
+    by = {x["model"]: x for x in rows}
+    assert by["A1"]["last_price"] == price_a1 and "big_jump" in by["A1"]["flags"] and by["A1"]["jump_pct"] > 500
+    assert "big_jump" not in by["A2"]["flags"] and by["A2"]["jump_pct"] == 0
+    r = client.post("/api/sync/push", json={})
+    assert r.status_code == 409 and r.get_json()["needs_confirm"] and "A1" in r.get_json()["error"]
+    assert store.last_prices(store.connect())["a1"] == price_a1                          # the refused push changed nothing
+    r = client.post("/api/sync/push", json={"force": True})
+    assert r.status_code == 200
+    assert store.last_prices(store.connect())["a1"] == by["A1"]["price"]                  # forced push is remembered
+    rows = _stage(client, tmp_path, 5000, 600)
+    assert all("big_jump" not in x["flags"] for x in rows)                                # no longer a jump
+    assert client.post("/api/sync/push", json={}).status_code == 200
+
+
+def test_jump_guard_can_be_switched_off_and_failed_push_is_not_remembered(client, tmp_path, monkeypatch):
+    _push_setup(client, tmp_path); _fake_site(monkeypatch)
+    _stage(client, tmp_path, 500, 600); client.post("/api/sync/push", json={})
+    s = store.load_settings(); s["price_jump_pct"] = 0; store.save_settings(s)
+    _stage(client, tmp_path, 5000, 600)
+    assert client.post("/api/sync/push", json={}).status_code == 200                      # guard off
+    s["price_jump_pct"] = 30; store.save_settings(s)
+    from pricesync import pusher
+    before = dict(store.last_prices(store.connect()))
+    monkeypatch.setattr(pusher.requests, "post", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("site down")))
+    _stage(client, tmp_path, 50000, 600)
+    r = client.post("/api/sync/push", json={"force": True})
+    assert r.status_code == 502 and store.last_prices(store.connect()) == before          # failed push: nothing remembered
