@@ -62,3 +62,6 @@ Install Google Drive for desktop (Mirror files), open **Import price file > Back
 inside Google Drive. The app copies your data there every hour (`pricesync-latest.zip` + one daily copy in `history`, last 14 kept).
 On another PC choose the same folder and press **Restore**. A PC never overwrites a newer backup made by another PC on its own.
 Use one PC at a time and do not share that folder (it holds the import key).
+
+## Money safety
+Prices and markups that are NaN, Infinity or below -100% are refused or flagged (never uploaded), and the upload payload is re-checked before it is sent. Tests: `tests/test_core.py`.
