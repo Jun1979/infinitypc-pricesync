@@ -19,7 +19,8 @@ def parse_money(text) -> float | None:
     if text is None:
         return None
     if isinstance(text, (int, float)):
-        return float(text)
+        v = float(text)
+        return v if v == v and v not in (float("inf"), float("-inf")) else None   # a NaN/infinite cell is not a price
     s = str(text).replace("₱", "").replace("PHP", "").strip()
     if s.upper().startswith("P") and len(s) > 1 and s[1] in " 0123456789":
         s = s[1:]
