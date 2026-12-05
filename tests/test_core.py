@@ -348,3 +348,29 @@ def test_backup_to_folder_and_restore_on_another_pc(client, tmp_path, monkeypatc
     # bad names are refused
     assert not backup.restore("../../x.zip")["ok"]
     assert not client.post("/api/sync/backup/config", json={"dir": str(tmp_path / "nope")}).get_json()["ok"]
+
+
+def test_bad_numbers_never_become_prices():
+    nan, inf = float("nan"), float("inf")
+    assert parsers.parse_money(nan) is None and parsers.parse_money(inf) is None and parsers.parse_money(-inf) is None
+    for bad in (nan, inf, -1):
+        with pytest.raises(ValueError):
+            pricing.apply_markup(bad, "percent", 10, 5)
+        with pytest.raises(ValueError):
+            pricing.apply_margin_vat(bad, 10, 5, 12, True, True)
+    with pytest.raises(ValueError):
+        pricing.apply_markup(100, "percent", -150)
+    with pytest.raises(ValueError):
+        pricing.apply_markup(100, "percent", nan)
+    assert pricing.apply_markup(100, "percent", -100) == 0.0            # exactly -100% is allowed (and flagged as zero)
+    assert "zero_price" in pricing.flag_item(nan, 100, None)
+    assert pricing.flag_item(1150.0, 1000.0, 1200.0) == []              # normal rows are unchanged
+
+
+def test_push_refuses_garbage_prices():
+    from pricesync import pusher
+    good = {"model": "A1", "category": "CPU", "cost": 1000.0, "price": 1150.0, "srp": None, "supplier": "S"}
+    assert pusher.build_payload([good])[0]["price"] == 1150.0
+    for k, v in (("price", float("nan")), ("cost", float("inf")), ("price", -5.0), ("cost", "abc")):
+        with pytest.raises(ValueError):
+            pusher.build_payload([dict(good, **{k: v})])

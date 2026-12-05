@@ -46,7 +46,20 @@ def _clean_tags(r) -> list:
     return [t for t in _json(r.get("tags"), []) if str(t).strip().lower() not in drop]
 
 
+def _check_money(rows):
+    """Refuse to send a NaN, infinite or negative cost/price: it would reach the shop as garbage (or break the whole batch)."""
+    for r in rows:
+        for k in ("cost", "price"):
+            try:
+                v = float(r[k])
+            except (TypeError, ValueError, KeyError):
+                raise ValueError(f"{r.get('model', '?')}: {k} is not a number")
+            if v != v or v in (float("inf"), float("-inf")) or v < 0:
+                raise ValueError(f"{r.get('model', '?')}: {k} must be a finite, non-negative number")
+
+
 def build_payload(rows, availability: str = "") -> list[dict]:
+    _check_money(rows)
     return [
         {"model": r["model"], "name": r.get("store_name") or "", "category": r["category"] or "Uncategorized",
          "brand": enrich.real_brand(r.get("brand"), r.get("supplier")),
