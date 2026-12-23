@@ -43,7 +43,14 @@ SYNC_HTML = """
   <p style="margin:15px 0 0"><button class="btn ghost" id="checkbtn">Check first (no changes)</button>
     <button class="btn" id="pushbtn">Push to website</button>
     <button class="btn plain" id="setbtn">Website settings</button>
-    <button class="btn plain" id="bkbtn">Backup / Restore</button></p>
+    <button class="btn plain" id="bkbtn">Backup / Restore</button>
+    <button class="btn plain" id="histbtn">Past pushes / Undo</button></p>
+  <div id="histbox" style="display:none;margin-top:14px;padding:14px;border:1px solid #cbd5d1;border-radius:10px">
+    <strong>Past pushes</strong>
+    <p class="tiny">Pushed a wrong price? Press <b>Load old prices</b>. The prices from before that push go to the review table above,
+      and the website changes only when you press Push. The last 30 pushes are kept on this PC.</p>
+    <div class="scroll" style="max-height:260px;overflow:auto"><table id="histgrid"></table></div>
+  </div>
   <div id="bkbox" style="display:none;margin-top:14px;padding:14px;border:1px solid #cbd5d1;border-radius:10px">
     <strong>Backup to Google Drive (or any folder)</strong>
     <p class="tiny">Install Google Drive for desktop (Mirror files), then choose a folder inside it. Your suppliers, mappings and website settings
@@ -80,6 +87,11 @@ SYNC_HTML = """
   <h2>Super admin<small>Ctrl+Shift+Alt+S to hide</small></h2>
   <button class="btn ghost" id="selftest">Run self-test</button>
   <button class="btn plain" id="audit">Show audit log</button>
+  <div class="toolbar" style="margin-top:14px;align-items:flex-end">
+    <div class="field" style="min-width:260px"><label for="jump_pct">Ask again when a price moved by (%), 0 = off</label>
+      <input type="number" id="jump_pct" min="0" max="1000" step="1"></div>
+    <button class="btn ghost" id="jumpsave">Save price-jump limit</button>
+  </div>
   <pre id="adminout" style="max-height:260px;overflow:auto;font-size:12.5px"></pre>
 </div>
 """
@@ -115,9 +127,10 @@ async function load(){
     p=>`<option value="${p[1]}">${esc(p[0])} - ${p[1]}%</option>`).join('');
   $('mode').value=S.settings.markup_mode;$('amount').value=S.settings.markup_amount;
   $('rounding').value=S.settings.rounding;$('push_url').value=S.settings.push_url;$('new_avail').value=S.settings.new_availability??'order_basis';$('auto_name').value=S.settings.auto_name===false?'no':'yes';
+  if(document.activeElement!==$('jump_pct'))$('jump_pct').value=S.settings.price_jump_pct;
   $('keystate').textContent=S.settings.import_key_set?'Key saved.':'Key NOT set yet.';
-  const lab={above_srp:'above SRP',below_cost:'below cost',zero_price:'zero'};
-  const flagText=r=>r.flags.map(f=>f==='big_jump'?`changed ${r.jump_pct>0?'+':''}${r.jump_pct}% (was ${r.last_price})`:lab[f]).join(', ');
+  const lab={above_srp:'above SRP',zero_price:'zero'};
+  const flagText=r=>r.flags.map(f=>f==='big_jump'?`changed ${r.jump_pct>0?'+':''}${r.jump_pct}% (was ${r.last_price})`:f==='below_cost'?`below cost (break-even ${r.break_even.toFixed(2)})`:lab[f]).join(', ');
   $('count').textContent=S.rows.length?`(${S.rows.filter(r=>r.include).length} of ${S.rows.length} ticked)`:'';
   const cols=[['model','Model'],['description','Description'],['category','Category'],['cost','Cost','n'],['srp','SRP','n'],['price','Price','n']];
   const arrow=k=>SORT.k===k?(SORT.d>0?' ▲':' ▼'):'';
@@ -188,7 +201,22 @@ async function doPush(force){
   $('pushbtn').disabled=true;const j=await api('/api/sync/push',{force});$('pushbtn').disabled=false;
   if(j.needs_confirm){if(confirm(j.error+'\\nPush anyway?'))return doPush(true);return;}
   j.ok?say(`Done. Updated ${j.updated}, unchanged ${j.unchanged}, new ${j.inserted}, skipped ${j.skipped}. Descriptions filled: ${j.described}. Pictures uploaded: ${j.images_saved}.`+newList(j)+catList(j)+
-          (j.backups&&j.backups.length?' Backup: '+j.backups[0]+'.':'')+(j.errors.length?' Notes: '+j.errors.slice(0,3).join(' | '):''),1):say(j.error,0);}
+          (j.backups&&j.backups.length?' Backup: '+j.backups[0]+'.':'')+(j.errors.length?' Notes: '+j.errors.slice(0,3).join(' | '):''),1):say(j.error,0);
+  if($('histbox').style.display!=='none')histLoad();}
+async function histLoad(){
+  const j=await api('/api/sync/history');if(!j.ok)return;
+  $('histgrid').innerHTML='<tr><th>Date</th><th>Supplier</th><th class="n">Items sent</th><th class="n">Prices changed</th><th></th></tr>'+
+    (j.pushes.length?j.pushes.map(p=>`<tr><td>${esc(p.ts)}</td><td>${esc(p.supplier)}</td><td class="n">${p.items}</td><td class="n">${p.can_undo}</td>
+      <td>${p.can_undo?`<button class="btn ghost" data-undo="${p.id}">Load old prices</button>`:'<span class="tiny">nothing to undo</span>'}</td></tr>`).join('')
+    :'<tr><td colspan="5" class="tiny" style="padding:14px 8px">No pushes recorded yet.</td></tr>');
+  $('histgrid').querySelectorAll('[data-undo]').forEach(b=>b.onclick=async()=>{
+    if(S.rows.length&&!confirm('Replace the rows in the review table with the old prices? The website is not changed yet.'))return;
+    const r=await api('/api/sync/history/load',{id:+b.dataset.undo});
+    r.ok?(say(`${r.count} old price(s) loaded for review. Press Push to website to put them back.`,1),load()):say(r.error,0);});
+}
+$('histbtn').onclick=()=>{flip('histbox');if($('histbox').style.display!=='none')histLoad();};
+$('jumpsave').onclick=async()=>{const j=await api('/api/sync/settings',{price_jump_pct:$('jump_pct').value});
+  j.ok?(say('Price-jump limit saved.',1),load()):say(j.error,0);};
 $('pushbtn').onclick=()=>doPush(false);
 document.addEventListener('keydown',e=>{if(e.ctrlKey&&e.shiftKey&&e.altKey&&e.code==='KeyS'){e.preventDefault();flip('admin');}});
 $('selftest').onclick=async()=>{const j=await api('/api/sync/admin/selftest',{});$('adminout').textContent=(j.ok?'ALL PASS\\n':'FAILED\\n')+JSON.stringify(j.checks,null,1);};

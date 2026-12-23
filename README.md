@@ -32,7 +32,9 @@ Each supplier can be marked VAT-registered or non-VAT in its mapping (default: f
 ## Rules built in
 - Vizmin columns are never read. Cost = Dealer Price.
 - Rows without a model or with cost <= 0 are dropped; duplicate models keep the first.
-- Push asks for confirmation if any price is zero or below cost.
+- Push asks for confirmation if any price is zero or below cost. "Below cost" counts VAT: a Dealer Price without VAT
+  sold at a VAT-inclusive price must reach cost + VAT. The review table shows the break-even price.
+- All warnings are shown in one question, so "Push anyway" never hides a second problem.
 - The import key lives in `data/settings.json` (git-ignored), is never sent back to the browser, and push URL must be https.
 - Whole app: only answers to 127.0.0.1/localhost, and refuses cross-site POSTs (protects Publish and Settings too).
 - Hidden super-admin on the Import page: **Ctrl+Shift+Alt+S** (self-test, audit log).
@@ -70,5 +72,11 @@ Prices and markups that are NaN, Infinity or below -100% are refused or flagged 
 After each successful push the app remembers the price it sent for every model. On the next import, any price that
 moved by 30% or more (up or down) from that remembered price is flagged "changed +X% (was Y)" in the review table, and
 **Push to website** asks for a second confirmation listing those models. This catches a supplier typo (500 read as 5,000)
-or a wrong margin before it goes live. The limit is `price_jump_pct` in `data/settings.json` (0 switches the guard off).
+or a wrong margin before it goes live. Change the limit in the hidden super-admin (**Ctrl+Shift+Alt+S**, 0 switches the guard off).
 Items never pushed before are not compared.
+
+## Past pushes / Undo
+Every accepted push is saved on this PC (last 30: model, cost, price). **Past pushes / Undo > Load old prices** puts the
+prices from before that push back in the review table; the website changes only when you press **Push to website**.
+Only items pushed at least twice since this version can be undone, and new products added by a push are not removed.
+If a large push stops part way, the app says how many items are already live and remembers only those.

@@ -94,10 +94,12 @@ def _post(url, body, key, timeout):
 
 
 def push(rows, url: str, key: str, timeout: int = 60, dry_run: bool = False,
-         availability: str = "", img_dir=None) -> dict:
+         availability: str = "", img_dir=None, on_batch=None) -> dict:
     """dry_run=True asks the server to count what would change without saving anything.
     availability: what NEW products get ('order_basis' shows them in the shop at 0 stock).
-    img_dir: folder with the pictures; they are uploaded only for products that still have none."""
+    img_dir: folder with the pictures; they are uploaded only for products that still have none.
+    on_batch(rows): called after each batch the website ACCEPTED, so if a later batch fails the app
+    still knows which prices are already live."""
     if not url.startswith("https://"):
         raise ValueError("Push URL must be https")
     if not key:
@@ -110,6 +112,8 @@ def push(rows, url: str, key: str, timeout: int = 60, dry_run: bool = False,
     need: list[str] = []
     for i in range(0, len(payload), BATCH):
         j = _post(_url(url, "dry_run=1" if dry_run else ""), payload[i:i + BATCH], key, timeout)
+        if on_batch and not dry_run:
+            on_batch(rows[i:i + BATCH])
         for k in ("inserted", "updated", "unchanged", "skipped", "described"):
             total[k] += int(j.get(k, 0))
         total["errors"] += j.get("errors", [])

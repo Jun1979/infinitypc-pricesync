@@ -438,3 +438,115 @@ def test_jump_guard_can_be_switched_off_and_failed_push_is_not_remembered(client
     _stage(client, tmp_path, 50000, 600)
     r = client.post("/api/sync/push", json={"force": True})
     assert r.status_code == 502 and store.last_prices(store.connect()) == before          # failed push: nothing remembered
+
+
+# ---- VAT-aware below-cost check, one combined warning, price history / undo ----
+def test_break_even_counts_vat():
+    assert pricing.break_even(1000, 12, False, True) == 1120.0     # VAT added at invoice, shop price includes VAT
+    assert pricing.break_even(1120, 12, True, True) == 1120.0      # same basis: plain cost
+    assert pricing.break_even(1120, 12, True, False) == 1000.0     # cost includes VAT, shop price does not
+    assert pricing.break_even(1000, 0, False, True) == 1000.0
+    assert "below_cost" in pricing.flag_item(1119.99, 1000, None, floor=1120.0)
+    assert "below_cost" not in pricing.flag_item(1120, 1000, None, floor=1120.0)
+
+
+def test_vat_exclusive_supplier_selling_at_a_loss_is_caught(client, tmp_path, monkeypatch):
+    _fake_site(monkeypatch)
+    client.post("/api/sync/settings", json={"import_key": "K"})
+    client.post("/api/sync/mapping", json={"name": "NoVat", "cost_includes_vat": "no",
+                "aliases": {"model": "Model", "cost": "Dealer Price"}})
+    p = _xlsx(tmp_path, ["Model", "Dealer Price"], [["A1", "1000"]])
+    client.post("/api/sync/parse", data={"supplier": "NoVat", "file": (open(p, "rb"), "x.xlsx")})
+    client.post("/api/sync/markup", json={"mode": "percent", "amount": 10, "rounding": 0})
+    row = client.get("/api/sync/state").get_json()["rows"][0]
+    assert row["price"] == 1100.0 and row["break_even"] == 1120.0 and "below_cost" in row["flags"]
+    assert client.post("/api/sync/push", json={}).status_code == 409
+    client.post("/api/sync/markup", json={"mode": "margin", "amount": 0, "rounding": 0})   # zero margin = exactly break-even
+    assert client.get("/api/sync/state").get_json()["rows"][0]["flags"] == []
+
+
+def test_all_warnings_are_in_one_question(client, tmp_path, monkeypatch):
+    _push_setup(client, tmp_path); _fake_site(monkeypatch)
+    _stage(client, tmp_path, 500, 600); client.post("/api/sync/push", json={})
+    rows = _stage(client, tmp_path, 5000, 600)                                   # A1 jumps
+    a2 = [r for r in rows if r["model"] == "A2"][0]
+    client.post("/api/sync/row", json={"id": a2["id"], "price": 590})            # A2 below cost
+    r = client.post("/api/sync/push", json={})
+    msg = r.get_json()["error"]
+    assert r.status_code == 409 and "below cost" in msg and "A2" in msg and "changed by 30%" in msg and "A1" in msg
+
+
+def _prices(client):
+    return {r["model"]: (r["cost"], r["price"]) for r in client.get("/api/sync/state").get_json()["rows"]}
+
+
+def test_history_and_undo_goes_through_review(client, tmp_path, monkeypatch):
+    _push_setup(client, tmp_path); _fake_site(monkeypatch)
+    _stage(client, tmp_path, 500, 600); good = _prices(client)
+    client.post("/api/sync/push", json={})
+    first = client.get("/api/sync/history").get_json()["pushes"]
+    assert len(first) == 1 and first[0]["items"] == 2 and first[0]["can_undo"] == 0
+    assert client.post("/api/sync/history/load", json={"id": first[0]["id"]}).status_code == 400
+    _stage(client, tmp_path, 5000, 600); client.post("/api/sync/push", json={"force": True})
+    top = client.get("/api/sync/history").get_json()["pushes"][0]
+    assert top["can_undo"] == 1 and top["supplier"] == "Tenda"                   # only A1 changed
+    from pricesync import pusher
+    calls = []
+    real = pusher.requests.post
+    monkeypatch.setattr(pusher.requests, "post", lambda *a, **k: (calls.append(k["json"]), real(*a, **k))[1])
+    assert client.post("/api/sync/history/load", json={"id": top["id"]}).get_json()["count"] == 1
+    assert calls == [] and _prices(client) == {"A1": good["A1"]}                 # loaded for review, nothing sent
+    assert client.post("/api/sync/push", json={}).status_code == 409             # jump guard still protects the undo
+    assert client.post("/api/sync/push", json={"force": True}).get_json()["ok"]
+    assert calls[0][0]["price"] == good["A1"][1] and calls[0][0]["cost"] == good["A1"][0]
+    assert store.last_prices(store.connect())["a1"] == good["A1"][1]
+    for bad in ({}, {"id": "x"}, {"id": 999}):
+        assert client.post("/api/sync/history/load", json=bad).status_code == 400
+    assert _prices(client) == {"A1": good["A1"]}                                 # a refused load never wipes the table
+
+
+def test_push_that_stops_part_way_remembers_only_what_is_live(client, tmp_path, monkeypatch):
+    from pricesync import pusher
+    _push_setup(client, tmp_path); monkeypatch.setattr(pusher, "BATCH", 1)
+    _stage(client, tmp_path, 500, 600)
+    n = []
+    class R:
+        status_code = 200; text = "{}"
+        def json(self): return {"ok": True, "inserted": 1, "errors": []}
+    def fake(*a, **k):
+        n.append(1)
+        if len(n) == 2: raise RuntimeError("site down")
+        return R()
+    monkeypatch.setattr(pusher.requests, "post", fake)
+    r = client.post("/api/sync/push", json={})
+    assert r.status_code == 502 and "1 of 2 item(s) are ALREADY on the website" in r.get_json()["error"]
+    assert set(store.last_prices(store.connect())) == {"a1"}
+    h = client.get("/api/sync/history").get_json()["pushes"]
+    assert len(h) == 1 and h[0]["items"] == 1
+
+
+def test_batches_of_one_push_are_one_history_entry_and_history_is_capped(client, tmp_path, monkeypatch):
+    from pricesync import pusher
+    _push_setup(client, tmp_path); _fake_site(monkeypatch); monkeypatch.setattr(pusher, "BATCH", 1)
+    monkeypatch.setattr(store, "KEEP_PUSHES", 3)
+    for i in range(5):
+        _stage(client, tmp_path, 500 + i, 600); assert client.post("/api/sync/push", json={}).status_code == 200
+    h = client.get("/api/sync/history").get_json()["pushes"]
+    assert [p["items"] for p in h] == [2, 2, 2]
+    con = store.connect()
+    assert con.execute("SELECT COUNT(*) FROM push_items").fetchone()[0] == 6
+
+
+def test_dry_run_is_not_recorded(client, tmp_path, monkeypatch):
+    _push_setup(client, tmp_path); _fake_site(monkeypatch)
+    client.post("/api/sync/check", json={})
+    assert client.get("/api/sync/history").get_json()["pushes"] == [] and store.last_prices(store.connect()) == {}
+
+
+def test_jump_limit_is_editable_and_validated(client):
+    for bad in ("", "abc", "nan", "inf", -1, 1001, None):
+        assert client.post("/api/sync/settings", json={"price_jump_pct": bad}).status_code == 400, bad
+    assert client.post("/api/sync/settings", json={"price_jump_pct": "45"}).status_code == 200
+    assert store.load_settings()["price_jump_pct"] == 45.0
+    client.post("/api/sync/settings", json={"new_availability": "in_stock"})
+    assert store.load_settings()["price_jump_pct"] == 45.0                       # other saves leave it alone

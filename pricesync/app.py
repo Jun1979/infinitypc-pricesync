@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import os
 import re
 import tempfile
@@ -74,6 +75,18 @@ def create_app():
             r["store_name"] = enrich.make_name(r["model"], r["description"], enrich.real_brand(r.get("brand"), r.get("supplier"))) if auto else ""
         return out
 
+    def floors(con):
+        """row -> break-even price, using that supplier's own VAT flag (or PriceFlow Settings)."""
+        cfg = priceflow.load_config()
+        vat = {m["name"]: json.loads(m["body"]).get("cost_includes_vat")
+               for m in con.execute("SELECT name, body FROM mappings")}
+
+        def floor(r):
+            ci = vat.get(r["supplier"])
+            return pricing.break_even(r["cost"], cfg["vat_rate"], bool(cfg["cost_inclusive"]) if ci is None else bool(ci),
+                                      bool(cfg["price_inclusive"]))
+        return floor
+
     @app.get("/sync")
     def sync_page():
         cfg = priceflow.load_config()
@@ -90,10 +103,12 @@ def create_app():
         out = []
         last = store.last_prices(con)
         jump = float(s.get("price_jump_pct") or 0)
+        floor = floors(con)
         for r in rows(con):
+            r["break_even"] = floor(r)
             r["last_price"] = last.get(str(r["model"]).lower())
             r["jump_pct"] = pricing.jump_percent(r["price"], r["last_price"])
-            r["flags"] = pricing.flag_item(r["price"], r["cost"], r["srp"], r["last_price"], jump)
+            r["flags"] = pricing.flag_item(r["price"], r["cost"], r["srp"], r["last_price"], jump, r["break_even"])
             r["spec_count"] = len(json.loads(r.pop("specs") or "{}"))
             r["tag_list"] = json.loads(r.pop("tags") or "[]")
             out.append(r)
@@ -215,34 +230,79 @@ def create_app():
         con = store.connect()
         s = store.load_settings()
         todo = rows(con, only_included=True)
-        bad = [r["model"] for r in todo if r["price"] <= 0 or r["price"] < r["cost"]]
-        if bad and not (request.get_json(silent=True) or {}).get("force"):
-            return jsonify(ok=False, needs_confirm=True,
-                           error=f"{len(bad)} item(s) are zero or below cost: {', '.join(bad[:5])}"), 409
         if not todo:
             return jsonify(ok=False, error="Nothing to push"), 400
-        last, jump = store.last_prices(con), float(s.get("price_jump_pct") or 0)
-        jumps = [r["model"] for r in todo
-                 if "big_jump" in pricing.flag_item(r["price"], r["cost"], r["srp"], last.get(str(r["model"]).lower()), jump)]
-        if jumps and not (request.get_json(silent=True) or {}).get("force"):
-            return jsonify(ok=False, needs_confirm=True,
-                           error=f"{len(jumps)} price(s) changed by {jump:g}% or more since the last push: {', '.join(jumps[:5])}"), 409
+        last, jump, floor = store.last_prices(con), float(s.get("price_jump_pct") or 0), floors(con)
+        flags = {r["id"]: pricing.flag_item(r["price"], r["cost"], r["srp"], last.get(str(r["model"]).lower()), jump, floor(r))
+                 for r in todo}
+        bad = [r["model"] for r in todo if {"zero_price", "below_cost"} & set(flags[r["id"]])]
+        jumps = [r["model"] for r in todo if "big_jump" in flags[r["id"]]]
+        # every warning goes into ONE question: "Push anyway" must never hide a second problem
+        warn = []
+        if bad:
+            warn.append(f"{len(bad)} item(s) are zero or below cost (VAT counted): {', '.join(bad[:5])}")
+        if jumps:
+            warn.append(f"{len(jumps)} price(s) changed by {jump:g}% or more since the last push: {', '.join(jumps[:5])}")
+        if warn and not (request.get_json(silent=True) or {}).get("force"):
+            return jsonify(ok=False, needs_confirm=True, error="\n".join(warn)), 409
+        sent = {"id": None, "n": 0}
+
+        def on_batch(done):
+            sent["id"] = store.record_push(con, done, sent["id"])
+            sent["n"] += len(done)
         try:
             res = pusher.push(todo, s["push_url"], s["import_key"],
                               availability=s.get("new_availability", "order_basis"),
-                              img_dir=store.DATA_DIR / "images")
+                              img_dir=store.DATA_DIR / "images", on_batch=on_batch)
         except Exception as e:
-            store.audit(con, "push_failed", str(e))
-            return jsonify(ok=False, error=str(e)), 502
-        store.remember_pushed(con, todo)
+            msg = str(e)
+            if sent["n"]:
+                msg = f"Stopped part way: {sent['n']} of {len(todo)} item(s) are ALREADY on the website, the rest are not. {msg}"
+            store.audit(con, "push_failed", msg)
+            return jsonify(ok=False, error=msg), 502
         store.audit(con, "push", f"{len(todo)} rows -> ins {res['inserted']} upd {res['updated']} "
                                  f"same {res['unchanged']} skip {res['skipped']}")
         return jsonify(ok=True, **res)
+
+    # ---- price history: what was pushed, and going back to the prices before a push ----
+    @app.get("/api/sync/history")
+    def sync_history():
+        return jsonify(ok=True, pushes=store.list_pushes(store.connect()))
+
+    @app.post("/api/sync/history/load")
+    def sync_history_load():
+        """Put the prices from BEFORE a push into the review table. Nothing reaches the website until Push."""
+        j = request.get_json(force=True, silent=True) or {}
+        try:
+            pid = int(j["id"])
+        except (KeyError, ValueError, TypeError):
+            return jsonify(ok=False, error="Choose a push first"), 400
+        con = store.connect()
+        old = store.prices_before(con, pid)
+        if not old:
+            return jsonify(ok=False, error="No earlier prices are saved for that push, or nothing changed"), 400
+        batch = uuid.uuid4().hex[:8]
+        con.execute("DELETE FROM staging")
+        con.executemany(
+            "INSERT INTO staging(batch,supplier,model,description,category,cost,srp,price,brand) VALUES(?,?,?,?,?,?,?,?,?)",
+            [(batch, r["supplier"], r["model"], r["description"], r["category"], r["cost"], r["srp"], r["price"],
+              r["brand"] or "") for r in old])
+        con.commit()
+        store.audit(con, "undo_load", f"push #{pid}: {len(old)} old prices loaded for review")
+        return jsonify(ok=True, count=len(old))
 
     @app.post("/api/sync/settings")
     def sync_settings():
         j = request.get_json(force=True, silent=True) or {}
         s = store.load_settings()
+        if "price_jump_pct" in j:
+            try:
+                pct = float(j["price_jump_pct"])
+            except (ValueError, TypeError):
+                pct = math.nan
+            if not math.isfinite(pct) or not 0 <= pct <= 1000:
+                return jsonify(ok=False, error="Price-jump limit must be 0 (off) to 1000 percent"), 400
+            s["price_jump_pct"] = pct
         if j.get("push_url"):
             if not j["push_url"].startswith("https://"):
                 return jsonify(ok=False, error="Push URL must start with https://"), 400
@@ -348,6 +408,8 @@ def create_app():
             "markup 15% round-5": pricing.apply_markup(1000, "percent", 15, 5) == 1150.0,
             "VAT-aware margin": pricing.apply_margin_vat(1120, 25, 0, 12, True, True) == 1400.0,
             "flag above SRP": "above_srp" in pricing.flag_item(1400, 1000, 1300),
+            "below cost counts VAT": "below_cost" in pricing.flag_item(
+                1100, 1000, None, floor=pricing.break_even(1000, 12, False, True)),
         }
         return jsonify(ok=all(checks.values()), checks=checks)
 
