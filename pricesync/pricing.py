@@ -44,18 +44,28 @@ def jump_percent(price, last_price) -> float | None:
     return round((price - last_price) / last_price * 100.0, 1)
 
 
+def break_even(cost: float, vat_rate: float = 0.0, cost_incl: bool = True, price_incl: bool = True) -> float:
+    """Lowest selling price that does not lose money, on the same VAT basis as the selling price.
+    A Dealer Price without VAT (added at invoice) sold at a VAT-inclusive price must recover cost + VAT."""
+    f = 1.0 + vat_rate / 100.0
+    net = cost / f if cost_incl else cost
+    return round(net * f if price_incl else net, 2)
+
+
 def flag_item(price: float, cost: float, srp: float | None, last_price: float | None = None,
-              jump_pct: float = DEFAULT_JUMP_PCT) -> list[str]:
+              jump_pct: float = DEFAULT_JUMP_PCT, floor: float | None = None) -> list[str]:
     """Warning flags shown in the staging table. big_jump = the price moved more than jump_pct percent
     (up or down) from the price last pushed to the website: a supplier typo (1,250 read as 12,500) or a
-    wrong markup would otherwise go live silently."""
+    wrong markup would otherwise go live silently.
+    floor = the VAT-aware break-even price (see break_even); without it the plain cost is used."""
+    floor = cost if floor is None else floor
     flags: list[str] = []
     jp = jump_percent(price, last_price)
     if jp is not None and jump_pct > 0 and abs(jp) >= jump_pct:
         flags.append("big_jump")
     if srp and price is not None and math.isfinite(price) and price > srp:
         flags.append("above_srp")
-    if cost and price is not None and math.isfinite(price) and price < cost:
+    if cost and price is not None and math.isfinite(price) and price < floor:
         flags.append("below_cost")
     if price is None or not math.isfinite(price) or price <= 0:
         flags.append("zero_price")
